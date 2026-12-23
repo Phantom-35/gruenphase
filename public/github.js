@@ -158,24 +158,34 @@ export function classify(pr) {
   return { group: 'ready', text: passed === 1 ? '1 Test grün' : `${passed} Tests grün` };
 }
 
-export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// retries: Pausen in ms, nach denen ein schon bewährter Token bei einer Ablehnung noch einmal versucht wird.
+export function createGitHub(token, fetchFn = (...args) => fetch(...args), retries = []) {
   let expiry = null;
   let left = Infinity;
-  async function graphql(query, variables) {
-    let res;
-    try {
-      res = await fetchFn('https://api.github.com/graphql', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, variables }),
-        cache: 'no-store',
-        // Schläft das Handy mitten in einer Anfrage ein, darf sie danach nicht ewig hängen.
-        signal: AbortSignal.timeout(30000),
-      });
-    } catch {
-      throw new Error('GitHub ist nicht erreichbar. Prüf deine Internetverbindung.');
+  async function send(path, init) {
+    for (const wait of [...retries, null]) {
+      let res;
+      try {
+        res = await fetchFn(`https://api.github.com/${path}`, {
+          ...init,
+          headers: { Authorization: `Bearer ${token}`, ...init.headers },
+          cache: 'no-store',
+          // Schläft das Handy mitten in einer Anfrage ein, darf sie danach nicht ewig hängen.
+          signal: AbortSignal.timeout(30000),
+        });
+      } catch {
+        throw new Error('GitHub ist nicht erreichbar. Prüf deine Internetverbindung.');
+      }
+      if (res.status !== 401) return res;
+      if (wait !== null) await sleep(wait);
     }
-    if (res.status === 401) throw new AuthError('GitHub akzeptiert den Token nicht. Er ist falsch oder abgelaufen.');
+    throw new AuthError('GitHub akzeptiert den Token nicht. Er ist falsch oder abgelaufen.');
+  }
+
+  async function graphql(query, variables) {
+    const res = await send('graphql', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query, variables }) });
     // Im Browser gibt GitHub diesen Header nicht frei, auf dem Server schon.
     expiry = res.headers.get('github-authentication-token-expiration') ?? expiry;
     left = Number(res.headers.get('x-ratelimit-remaining') ?? left);
@@ -259,18 +269,7 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
 
     // Startet nur die fehlgeschlagenen Jobs eines Laufs neu. Das geht nur bei GitHub Actions.
     async rerun(repo, runId) {
-      let res;
-      try {
-        res = await fetchFn(`https://api.github.com/repos/${repo}/actions/runs/${runId}/rerun-failed-jobs`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
-          cache: 'no-store',
-          signal: AbortSignal.timeout(30000),
-        });
-      } catch {
-        throw new Error('GitHub ist nicht erreichbar. Prüf deine Internetverbindung.');
-      }
-      if (res.status === 401) throw new AuthError('GitHub akzeptiert den Token nicht. Er ist falsch oder abgelaufen.');
+      const res = await send(`repos/${repo}/actions/runs/${runId}/rerun-failed-jobs`, { method: 'POST', headers: { Accept: 'application/vnd.github+json' } });
       if (!res.ok) {
         const body = await res.json().catch(() => null);
         throw new Error(`Tests nicht neu gestartet: ${body?.message ?? `Fehler ${res.status}`}`);
@@ -297,8 +296,6 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
     },
   };
 }
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Vorzeitig mergen geht nur, solange Tests noch laufen und bisher keiner rot ist.
 export const canForce = (pr) => classify(pr).group === 'running' && pr.mergeable === 'MERGEABLE';

@@ -30,6 +30,7 @@ const state = {
 };
 let timer = 0;
 let session = 0;
+let drawnDay = ''; // „Heute“, „Gestern“ und der Hinweis zum Token hängen vom Tag ab
 let known = new Set(); // schon gezeigte Pull Requests, neue leuchten kurz auf
 
 // ---------- DOM-Helfer. Texte von GitHub landen immer als Text im DOM, nie als HTML. ----------
@@ -113,6 +114,7 @@ const inGroup = (group, prs = visible()) => prs.filter((p) => classify(p).group 
 
 // Was die Ansicht zeigt. Nur wenn sich daran etwas ändert, wird neu gezeichnet.
 const shown = () => JSON.stringify([state.user, state.prs, state.partial, state.error, state.repo, [...state.failed.keys()]]);
+const day = () => `${new Date().toDateString()} ${stage(state.expires)}`;
 let turn = 0;
 let lastFull = 0;
 
@@ -152,7 +154,7 @@ async function refresh({ quick = false } = {}) {
   } finally {
     if (mine === session && my === turn) state.loading = false;
   }
-  if (shown() !== before) render();
+  if (shown() !== before || day() !== drawnDay) render();
   else {
     app.querySelector('[data-key=refresh]')?.classList.remove('spin');
     const sub = app.querySelector('.hero .sub');
@@ -293,9 +295,12 @@ async function setPush(on) {
   if (!state.pushError && !updateSettings) showResult('ready', 'ready', state.push ? 'Mitteilungen sind an' : 'Mitteilungen sind aus');
 }
 
-function connect(token) {
+// Ein gespeicherter Token hat schon funktioniert. Lehnt GitHub ihn ab, erst zweimal nachfragen, dann abmelden.
+const RETRIES = [2000, 5000];
+
+function connect(token, retries = []) {
   const isOn = push.isOn();
-  start(createGitHub(token), false, isOn);
+  start(createGitHub(token, undefined, retries), false, isOn);
   state.token = token;
   state.expires = localStorage.getItem(EXPIRES_KEY);
   const mine = session;
@@ -594,7 +599,7 @@ function renewDialog() {
       localStorage.setItem(TOKEN_KEY, token);
       localStorage.removeItem(EXPIRES_KEY);
       dialog.close();
-      connect(token);
+      connect(token, RETRIES);
       showResult('ready', 'ready', 'Token erneuert');
     } catch (err) {
       error.textContent = err.message;
@@ -837,6 +842,7 @@ addEventListener('pointerdown', () => document.documentElement.classList.remove(
 
 function render() {
   updateSettings?.();
+  drawnDay = day();
   const key = document.activeElement?.dataset?.key;
   const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
   const before = state.api && !document.getElementById('splash') && !app.classList.contains('login') && app.querySelector('.hero') ? snapshot(app) : null;
@@ -870,10 +876,20 @@ async function wake() {
   // Eine Anfrage von vor dem Einschlafen kann noch hängen. Darauf nicht warten, sondern frisch fragen.
   if (state.prs && !state.batch) state.loading = false;
   refresh();
+  await update();
+}
+async function update() {
   const now = await fingerprint();
   const busy = state.batch || state.acting.size || state.pushBusy || !state.api || document.querySelector('dialog');
   if (now && version && now !== version && !busy) location.reload();
   version ??= now;
+}
+
+// Ein Fenster, das am PC immer offen bleibt, wacht nie auf. Dort alle halbe Stunde nachsehen, aber niemanden beim Bedienen stören.
+let touched = 0;
+for (const type of ['pointerdown', 'pointermove', 'keydown', 'wheel']) addEventListener(type, () => { touched = Date.now(); }, { passive: true });
+function updateWhenIdle() {
+  if (!document.hidden && Date.now() - touched > 60000) update();
 }
 
 function pullToRefresh() {
@@ -916,16 +932,17 @@ if (window.top !== window.self) {
     const now = localStorage.getItem(TOKEN_KEY);
     if (state.demo && state.api) return;
     if (!now && state.api) logout();
-    else if (now && now !== state.token) connect(now);
+    else if (now && now !== state.token) connect(now, RETRIES);
   });
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
     navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'refresh') refresh(); if (e.data === 'token') renewDialog(); });
   }
   pullToRefresh();
+  setInterval(updateWhenIdle, 30 * 60000);
   fingerprint().then((f) => { version = f; });
   const saved = localStorage.getItem(TOKEN_KEY);
-  if (saved) connect(saved);
+  if (saved) connect(saved, RETRIES);
   else {
     render();
     dropSplash();

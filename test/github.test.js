@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, createGitHub, mergeOne, toPullRequest } from '../public/github.js';
+import { AuthError, classify, createGitHub, mergeOne, toPullRequest } from '../public/github.js';
 
 const run = (conclusion, status = 'COMPLETED') => ({ __typename: 'CheckRun', name: 'ci', status, conclusion });
 function node(over = {}, rollup = { state: 'SUCCESS', contexts: { nodes: [run('SUCCESS')] } }) {
@@ -113,4 +113,16 @@ test('Der schnelle Blick lässt Gemergtes weg und meldet eine lückenhafte Antwo
   assert.deepEqual((await good.peek(['A', 'B'])).prs.map((p) => p.id), ['A']);
   assert.equal(good.left(), 1200);
   await assert.rejects(api(node(), null).peek(['A', 'B']), /nicht alles/);
+});
+
+test('Ein bewährter Token übersteht eine kurze Ablehnung, ein neuer wird sofort abgelehnt', async () => {
+  let calls = 0;
+  const api = (ok, retries) => createGitHub('x', async () => (++calls >= ok ? Response.json({ data: { viewer: { login: 'ich' } } }) : new Response('{}', { status: 401 })), retries);
+  assert.equal(await api(3, [0, 0]).login(), 'ich');
+  calls = 0;
+  await assert.rejects(api(4, [0, 0]).login(), AuthError);
+  assert.equal(calls, 3);
+  calls = 0;
+  await assert.rejects(api(2).login(), AuthError);
+  assert.equal(calls, 1);
 });

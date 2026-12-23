@@ -6,6 +6,12 @@ import { DatabaseSync } from 'node:sqlite';
 import worker, { check } from '../worker/index.js';
 import { toB64 } from '../worker/webpush.js';
 
+const green = {
+  id: 'PR_1', number: 7, title: 'Neue Suche', state: 'OPEN', isDraft: false, isCrossRepository: false, headRefOid: 'a'.repeat(40), headRefName: 'claude/suche', baseRefName: 'main',
+  mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null, repository: { name: 'r', nameWithOwner: 'o/r', viewerDefaultMergeMethod: 'MERGE' },
+  commits: { nodes: [{ commit: { statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }] } } } }] },
+};
+
 function d1() {
   const db = new DatabaseSync(':memory:');
   const dir = new URL('../worker/migrations/', import.meta.url);
@@ -28,12 +34,16 @@ async function setup(t, now) {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const { kty, crv, x, y, d } = await crypto.subtle.exportKey('jwk', pair.privateKey);
   const device = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const world = { login: 'Ich', expiry: null, status: 200, pushStatus: 201, pushes: 0 };
-  t.mock.method(globalThis, 'fetch', async (url) => {
+  const world = { login: 'Ich', expiry: null, status: 200, pushStatus: 201, pushes: 0, prs: [], deny: 0 };
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (String(url).startsWith('https://web.push.apple.com/')) { world.pushes++; return new Response('', { status: world.pushStatus }); }
     assert.equal(url, 'https://api.github.com/graphql');
+    if (world.deny > 0) { world.deny--; return new Response('{}', { status: 401 }); }
     if (world.status !== 200) return new Response('{}', { status: world.status });
-    return Response.json({ data: { viewer: { login: world.login, avatarUrl: '', repositories: { pageInfo: { hasNextPage: false }, nodes: [] } } } },
+    const { variables } = JSON.parse(init.body);
+    if (variables?.ids) return Response.json({ data: { nodes: variables.ids.map((id) => world.prs.find((p) => p.id === id) ?? null) } });
+    const nodes = [{ nameWithOwner: 'o/r', viewerPermission: 'ADMIN', pullRequests: { nodes: world.prs.filter((p) => p.state === 'OPEN').map(({ id }) => ({ id })) } }];
+    return Response.json({ data: { viewer: { login: world.login, avatarUrl: '', repositories: { pageInfo: { hasNextPage: false }, nodes } } } },
       { headers: world.expiry ? { 'github-authentication-token-expiration': world.expiry } : {} });
   });
   t.mock.method(console, 'log', () => {});
@@ -44,7 +54,7 @@ async function setup(t, now) {
     const res = await worker.fetch(new Request('https://app/api/push', { method, body, headers: { Authorization: 'Bearer ghp_geheimgeheim', 'Content-Length': String(body.length) } }), env);
     return { status: res.status, ...(await res.json()) };
   };
-  const run = async (at) => { t.mock.timers.setTime(+new Date(at)); const before = world.pushes; await check(env); return world.pushes - before; };
+  const run = async (at) => { t.mock.timers.setTime(+new Date(at)); const before = world.pushes; await check(env, [0, 0, 0]); return world.pushes - before; };
   return { env, world, call, run };
 }
 
@@ -105,4 +115,30 @@ test('Scheitert die Testmitteilung, bleibt kein Token auf dem Server', async (t)
   assert.equal((await call('POST', { hello: true })).status, 502);
   assert.equal(env.DB.row(), undefined);
   assert.equal(env.DB.devices(), 0);
+});
+
+test('Eine kurze Ablehnung durch GitHub löscht den Token nicht', async (t) => {
+  const { env, world, call, run } = await setup(t, '2027-01-01T10:00:00Z');
+  await call('POST');
+  world.deny = 3;
+  assert.equal(await run('2027-01-02T10:00:00Z'), 0);
+  assert.equal(world.deny, 0);
+  assert.ok(env.DB.row());
+  world.deny = 4;
+  assert.equal(await run('2027-01-02T10:01:00Z'), 1);
+  assert.equal(env.DB.row(), undefined);
+});
+
+test('Kommt eine Mitteilung nicht an, versucht es die nächste Prüfung noch einmal', async (t) => {
+  const { world, call, run } = await setup(t, '2027-01-01T10:00:00Z');
+  t.mock.method(console, 'error', () => {});
+  await call('POST');
+  await run('2027-01-01T10:01:00Z');
+  world.prs = [green];
+  world.pushStatus = 503;
+  assert.equal(await run('2027-01-01T10:02:00Z'), 1);
+  assert.equal(await run('2027-01-01T10:03:00Z'), 1, 'noch ein Versuch');
+  world.pushStatus = 201;
+  assert.equal(await run('2027-01-01T10:04:00Z'), 1);
+  assert.equal(await run('2027-01-01T10:05:00Z'), 0, 'angekommen, Ruhe');
 });

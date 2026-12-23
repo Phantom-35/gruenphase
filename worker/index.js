@@ -4,9 +4,11 @@ import { expiryText, parseExpiry, stage } from '../public/expiry.js';
 import { findNews, toMessages } from './notify.js';
 import { fromB64, sendPush, toB64, validSubscription, vapidPublicKey } from './webpush.js';
 
+// Lehnt GitHub den gespeicherten Token ab, kann das ein Aussetzer sein. Nach diesen Pausen (ms) noch einmal fragen, erst dann gilt er als abgelaufen.
+const RETRIES = [5000, 10000, 20000];
 const SUBJECT = 'https://github.com/Phantom-35/gruenphase';
 // GitHub verlangt einen User-Agent, im Browser setzt ihn der Browser.
-const github = (token) => createGitHub(token, (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'User-Agent': 'gruenphase' } }));
+const github = (token, retries) => createGitHub(token, (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'User-Agent': 'gruenphase' } }), retries);
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
@@ -47,6 +49,9 @@ async function sendAll(env, login, messages, endpoint = null) {
   }
   return outcomes;
 }
+
+// Kam die Mitteilung nirgends an, versucht es die nächste Prüfung noch einmal.
+const lost = (outcomes) => outcomes.includes('failed') && !outcomes.includes('ok');
 
 // Ohne Geräte wird auch der Token nicht mehr gebraucht.
 const removeDevice = (env, login, endpoint) => env.DB.batch([
@@ -98,34 +103,36 @@ async function api(request, env, path) {
   return json({ ok: true, expires });
 }
 
-export async function check(env) {
+export async function check(env, retries = RETRIES) {
   const account = await env.DB.prepare('SELECT login, token, seen, expires, reminded FROM account WHERE login = ? COLLATE NOCASE').bind(env.ALLOWED_LOGIN).first();
   if (!account) return;
   let result;
   let expires;
   try {
-    const gh = github(await unseal(env, account.login, account.token));
+    const gh = github(await unseal(env, account.login, account.token), retries);
     result = await gh.list();
     expires = parseExpiry(gh.expiry());
   } catch (err) {
     if (!(err instanceof AuthError)) throw err;
-    await sendAll(env, account.login, [{ title: 'GitHub-Token abgelaufen', body: 'Tippe hier und erstelle einen neuen, dann kommen wieder Mitteilungen.', tag: 'token', open: 'token' }]);
+    const outcomes = await sendAll(env, account.login, [{ title: 'GitHub-Token abgelaufen', body: 'Tippe hier und erstelle einen neuen, dann kommen wieder Mitteilungen.', tag: 'token', open: 'token' }]);
+    if (lost(outcomes)) return;
     // Nur löschen, wenn nicht gerade ein neuer Token eingetragen wurde.
     await env.DB.prepare('DELETE FROM account WHERE login = ? AND token = ?').bind(account.login, account.token).run();
     return;
   }
   const { news, seen, ready } = findNews(account.seen === null ? null : JSON.parse(account.seen), result.prs, result.partial);
+  let next = JSON.stringify(seen);
   if (news.length) {
     const outcomes = await sendAll(env, account.login, toMessages(news, ready));
     console.log(JSON.stringify({ event: 'sent', news: news.length, outcomes }));
+    if (lost(outcomes)) next = account.seen;
   }
-  const next = JSON.stringify(seen);
   let { reminded } = account;
   const due = reminderKey(expires);
   if (due && due !== reminded && daytime()) {
     const outcomes = await sendAll(env, account.login, [{ title: expiryText(expires), body: 'Tippe hier, um einen neuen zu erstellen. Das dauert eine Minute.', tag: 'token', open: 'token' }]);
     console.log(JSON.stringify({ event: 'token_reminder', outcomes }));
-    reminded = due;
+    if (!lost(outcomes)) reminded = due;
   }
   if (next !== account.seen) await env.DB.prepare('UPDATE account SET seen = ? WHERE login = ?').bind(next, account.login).run();
   if (expires !== account.expires || reminded !== account.reminded) {

@@ -97,3 +97,12 @@ test('Abgemeldetes Gerät wird samt Token entfernt', async (t) => {
   assert.equal((await call('POST', { hello: true })).status, 502);
   assert.deepEqual([env.DB.row(), env.DB.devices()], [undefined, 0]);
 });
+
+test('Scheitert die Testmitteilung, bleibt kein Token auf dem Server', async (t) => {
+  const { env, world, call } = await setup(t, '2027-01-01T10:00:00Z');
+  t.mock.method(console, 'error', () => {});
+  world.pushStatus = 503;
+  assert.equal((await call('POST', { hello: true })).status, 502);
+  assert.equal(env.DB.row(), undefined);
+  assert.equal(env.DB.devices(), 0);
+});

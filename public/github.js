@@ -290,8 +290,11 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Vorzeitig mergen geht nur, solange Tests noch laufen und bisher keiner rot ist.
+export const canForce = (pr) => classify(pr).group === 'running' && pr.mergeable === 'MERGEABLE';
+
 // Holt den PR direkt vor dem Merge neu. Wirft, wenn er nicht mehr dem entspricht, was angezeigt wurde.
-export async function mergeOne(api, shown, { allowUntested = false, tries = 10, wait = 1500 } = {}) {
+export async function mergeOne(api, shown, { allowUntested = false, force = false, tries = 10, wait = 1500 } = {}) {
   let pr;
   for (let i = 0; i < tries; i++) {
     pr = await api.get(shown.id);
@@ -306,7 +309,7 @@ export async function mergeOne(api, shown, { allowUntested = false, tries = 10, 
   if (pr.headOid !== shown.headOid) throw new Error('Es gibt einen neuen Commit. Schau ihn dir an und merge dann erneut.');
   if (pr.base !== shown.base) throw new Error(`Das Ziel ist jetzt ${pr.base}. Schau es dir an und merge dann erneut.`);
   const { group, text } = classify(pr);
-  if (group !== 'ready' && !(allowUntested && group === 'untested')) throw new Error(`Nicht gemergt: ${text}.`);
+  if (group !== 'ready' && !(allowUntested && group === 'untested') && !(force && canForce(pr))) throw new Error(`Nicht gemergt: ${text}.`);
   await api.merge(pr);
 }
 

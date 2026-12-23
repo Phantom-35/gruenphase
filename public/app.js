@@ -82,8 +82,13 @@ const say = (text) => { live.textContent = text; };
 
 // Große Rückmeldung nach jeder Aktion. Liegt außerhalb von #app, damit Neuzeichnen sie nicht wegnimmt.
 let resultTimer = 0;
+function hideResult(card) {
+  if (!card || card.classList.contains('out')) return;
+  card.classList.add('out');
+  setTimeout(() => card.remove(), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 420);
+}
 function showResult(kind, symbol, title, lines = []) {
-  document.querySelector('.result')?.remove();
+  document.querySelectorAll('.result').forEach(hideResult);
   clearTimeout(resultTimer);
   const card = h('section', { cls: `result ${kind}` },
     h('span', { cls: 'seal' }, icon(symbol)),
@@ -91,10 +96,10 @@ function showResult(kind, symbol, title, lines = []) {
       h('h2', {}, title),
       lines.slice(0, 4).map((l) => h('p', {}, l)),
       lines.length > 4 && h('p', {}, `und ${lines.length - 4} weitere`)),
-    h('button', { cls: 'icon-btn', 'aria-label': 'Meldung schließen', onclick: () => card.remove() }, icon('close')));
+    h('button', { cls: 'icon-btn', 'aria-label': 'Meldung schließen', onclick: () => hideResult(card) }, icon('close')));
   document.body.append(card);
   say([title, ...lines].join('. '));
-  resultTimer = setTimeout(() => card.remove(), kind === 'bad' ? 9000 : 6000);
+  resultTimer = setTimeout(() => hideResult(card), kind === 'bad' ? 9000 : 6000);
 }
 const label = (pr) => `${pr.repoName} #${pr.number}: ${pr.title}`;
 
@@ -141,7 +146,7 @@ function schedule() {
   timer = setTimeout(refresh, state.error ? 30000 : settling ? 6000 : running.length ? 15000 : 30000);
 }
 
-async function merge(prs, allowUntested = false) {
+async function merge(prs, options = {}) {
   if (state.merging.size || state.batch || !prs.length) return;
   const mine = session;
   const { api } = state;
@@ -155,7 +160,7 @@ async function merge(prs, allowUntested = false) {
     state.failed.delete(pr.id);
     render();
     try {
-      await mergeOne(api, pr, { allowUntested });
+      await mergeOne(api, pr, options);
       done.push(pr);
       if (mine === session) {
         state.prs = state.prs.filter((p) => p.id !== pr.id);
@@ -336,8 +341,8 @@ function headline(ready, running, problem, total) {
   if (state.prs === null) return state.error ? 'Keine Verbindung' : 'Pull Requests werden geladen';
   if (state.batch) return state.batch.total > 1 ? `Merge ${state.batch.index} von ${state.batch.total}` : 'Wird gemergt';
   if (ready) return `${plural(ready)} ${ready === 1 ? 'kann' : 'können'} rein`;
-  if (running) return `${plural(running)} noch in Prüfung`;
   if (problem) return `${plural(problem)} ${problem === 1 ? 'braucht' : 'brauchen'} dich`;
+  if (running) return `${plural(running)} noch in Prüfung`;
   return total ? 'Nichts bereit zum Mergen' : 'Nichts offen';
 }
 
@@ -353,7 +358,7 @@ function hero() {
   let sub = null;
   if (state.updated && !state.batch) {
     const time = state.updated.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-    sub = ready.length && rest ? `${rest} weitere offen, Stand ${time}` : `Stand ${time}`;
+    sub = ready.length && rest ? `${rest} weitere offen, Stand ${time}` : !ready.length && running && inGroup('problem').length ? `${running} noch in Prüfung, Stand ${time}` : `Stand ${time}`;
   }
   if (state.updated && !prs.length) sub = `Neue Pull Requests erscheinen hier von selbst. ${sub}`;
   if (state.batch) {
@@ -362,7 +367,13 @@ function hero() {
   }
   const clear = state.prs?.length === 0;
   const go = ready.length > 0 || state.batch || clear;
-  return h('header', { cls: `hero${go ? ' go' : ''}${clear ? ' clear' : ''}` },
+  // Rot füllt den Kopf nur, wenn nichts bereit ist. Sonst liegt es als eigener Streifen unter dem Grün.
+  const problems = inGroup('problem');
+  const alert = !go && problems.length > 0;
+  const strip = go && problems.length > 0 && h('button', {
+    cls: 'strip', 'data-key': 'strip', onclick: () => document.getElementById('g-problem')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }),
+  }, icon('problem'), h('span', {}, problems.length === 1 ? `${problems[0].repoName}: ${classify(problems[0]).text}` : `${plural(problems.length)} brauchen dich`), icon('down'));
+  return [h('header', { cls: `hero${go ? ' go' : ''}${alert ? ' alert' : ''}${strip ? ' split' : ''}${clear ? ' clear' : ''}` },
     h('div', { cls: 'bar' },
       brand(),
       h('button', { cls: `icon-btn${state.loading ? ' spin' : ''}`, 'data-key': 'refresh', 'aria-label': 'Aktualisieren', onclick: refresh }, icon('refresh')),
@@ -376,7 +387,7 @@ function hero() {
       clear && mark(),
       (ready.length > 0 || state.batch) && h('div', { cls: 'dock' },
         h('button', { cls: 'big', 'data-key': 'all', disabled: Boolean(state.batch), onclick: () => merge(ready) },
-          state.batch ? 'Wird gemergt …' : ready.length === 1 ? 'Den grünen mergen' : `Alle ${ready.length} grünen mergen`))));
+          state.batch ? 'Wird gemergt …' : ready.length === 1 ? 'Den grünen mergen' : `Alle ${ready.length} grünen mergen`)))), strip].filter(Boolean);
 }
 
 function openDialog(...kids) {
@@ -408,6 +419,11 @@ const askRerun = (pr) => ask(pr, {
   await rerunFailed(api, pr);
   await sleep(state.demo ? 0 : 4000); // GitHub meldet den neuen Lauf erst nach ein paar Sekunden.
 }));
+
+const askForce = (pr) => ask(pr, {
+  title: 'Ohne fertige Tests mergen?', yes: 'Trotzdem mergen', danger: true,
+  text: `${classify(pr).text}. Ob der Rest grün wird, weiß noch niemand. Das lässt sich nicht einfach zurücknehmen.`,
+}, () => merge([pr], { force: true }));
 
 const askReopen = (pr) => ask(pr, {
   title: 'Wieder öffnen?', yes: 'Wieder öffnen', text: 'Der Pull Request erscheint dann wieder in der Liste.',
@@ -441,6 +457,7 @@ function claudeDialog(pr) {
 const ACTIONS = {
   claude: ['An Claude senden', claudeDialog],
   rerun: ['Tests neu starten', askRerun],
+  force: ['Trotzdem mergen', askForce],
   close: ['Schließen', askClose],
 };
 function actionButton(pr, key, quiet) {
@@ -467,7 +484,7 @@ function row(pr) {
       h('span', { cls: 'why' }, /^(main|master)$/.test(pr.base) ? text : `${text}, Ziel: ${pr.base}`)),
     canMerge ? h('button', {
       cls: `merge${group === 'untested' ? ' quiet' : ''}`, 'data-key': `merge-${pr.id}`, disabled: Boolean(state.batch) || Boolean(acting),
-      'aria-label': `${pr.repoName} #${pr.number} mergen`, onclick: () => merge([pr], group === 'untested'),
+      'aria-label': `${pr.repoName} #${pr.number} mergen`, onclick: () => merge([pr], { allowUntested: group === 'untested' }),
     }, busy ? 'Läuft …' : 'Mergen') : h('span'),
     fail && h('p', { cls: 'fail', role: 'alert' }, fail.text),
     acting ? h('p', { cls: 'tip-line' }, acting)
@@ -591,7 +608,7 @@ function list() {
     state.partial && h('p', { cls: 'note' }, 'Einige Repos konnte GitHub mit diesem Token nicht liefern. Die Liste ist vielleicht unvollständig.'),
     GROUPS.map(([key, name]) => {
       const prs = inGroup(key);
-      return prs.length > 0 && h('section', { cls: 'group' },
+      return prs.length > 0 && h('section', { cls: 'group', id: `g-${key}` },
         h('h2', {}, name, h('span', {}, ` ${prs.length}`)), h('ul', {}, prs.map(row)));
     }),
     state.merged.length > 0 && !historyShown() && h('section', { cls: 'group' },
@@ -677,7 +694,7 @@ function render() {
   const key = document.activeElement?.dataset?.key;
   const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
   app.classList.toggle('login', !state.api);
-  app.replaceChildren(...(state.api ? [hero(), list()] : login()));
+  app.replaceChildren(...(state.api ? [...hero(), list()] : login()));
   app.classList.toggle('docked', Boolean(app.querySelector('.dock')));
   const pills = document.querySelector('.pills');
   if (pills) pills.scrollLeft = scroll;

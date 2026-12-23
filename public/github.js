@@ -26,7 +26,7 @@ const DETAIL_QUERY = `query($ids: [ID!]!) {
       additions deletions changedFiles
       repository { name nameWithOwner viewerDefaultMergeMethod }
       commits(last: 1) { nodes { commit {
-        checkSuites(first: 100) { nodes { status conclusion workflowRun { id } } }
+        checkSuites(first: 100) { nodes { status conclusion workflowRun { id databaseId } } }
         statusCheckRollup {
         state
         contexts(first: 100) { nodes {
@@ -45,6 +45,27 @@ const MERGE_MUTATION = `mutation($id: ID!, $oid: GitObjectID!, $method: PullRequ
   }
 }`;
 
+const HISTORY_QUERY = `query($after: String) {
+  viewer {
+    repositories(first: 50, after: $after, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
+      ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], orderBy: { field: PUSHED_AT, direction: DESC }) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        name viewerPermission isArchived
+        pullRequests(first: 15, states: [MERGED, CLOSED], orderBy: { field: UPDATED_AT, direction: DESC }) {
+          nodes { id number title url state closedAt isCrossRepository }
+        }
+      }
+    }
+  }
+}`;
+
+const setState = (action) => `mutation($id: ID!) {
+  ${action}PullRequest(input: { pullRequestId: $id }) { pullRequest { state } }
+}`;
+
+export const HISTORY_MAX = 15;
+const RERUNNABLE = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED']);
 const CAN_WRITE = new Set(['ADMIN', 'MAINTAIN', 'WRITE']);
 
 export class AuthError extends Error {}
@@ -77,6 +98,8 @@ export function toPullRequest(node, unreadable = false) {
     outside: node.isCrossRepository !== false,
     needsApproval: runs.some((s) => s.conclusion === 'ACTION_REQUIRED'),
     unfinishedRuns: runs.some((s) => s.status !== 'COMPLETED'),
+    failedRuns: runs.filter((s) => s.status === 'COMPLETED' && RERUNNABLE.has(s.conclusion) && s.workflowRun.databaseId)
+      .map((s) => s.workflowRun.databaseId),
     createdAt: node.createdAt,
     branch: node.headRefName,
     base: node.baseRefName,
@@ -96,12 +119,13 @@ export function toPullRequest(node, unreadable = false) {
     checks: (rollup?.contexts?.nodes ?? []).filter(Boolean).map((c) => ({
       name: c.name ?? c.context,
       state: checkState(c),
+      aborted: c.conclusion === 'TIMED_OUT' || c.conclusion === 'CANCELLED',
       url: c.detailsUrl ?? c.targetUrl ?? null,
     })),
   };
 }
 
-// group: ready | running | problem | untested | outside | draft
+// group: ready | running | problem | untested | outside | draft. Bei problem steht in cause der Grund.
 export function classify(pr) {
   const failed = pr.checks.filter((c) => c.state === 'failed').length;
   const done = pr.checks.filter((c) => c.state !== 'running').length;
@@ -110,22 +134,23 @@ export function classify(pr) {
   // Wer aus einem Fork kommt, bestimmt seine Tests selbst. Grün beweist dann nichts.
   if (pr.outside) return { group: 'outside', text: 'Aus einem Fork, bitte auf GitHub prüfen' };
   if (pr.draft) return { group: 'draft', text: 'Entwurf' };
-  if (pr.mergeable === 'CONFLICTING') return { group: 'problem', text: `Konflikt mit ${pr.base}` };
-  if (pr.unreadable) return { group: 'problem', text: 'Teststatus nicht lesbar, Token-Rechte prüfen' };
+  if (pr.mergeable === 'CONFLICTING') return { group: 'problem', text: `Konflikt mit ${pr.base}`, cause: 'conflict' };
+  if (pr.unreadable) return { group: 'problem', text: 'Teststatus nicht lesbar, Token-Rechte prüfen', cause: 'unreadable' };
   if (pr.rollup === 'FAILURE' || pr.rollup === 'ERROR' || failed) {
-    return { group: 'problem', text: failed > 1 ? `${failed} Tests fehlgeschlagen` : 'Test fehlgeschlagen' };
+    return { group: 'problem', text: failed > 1 ? `${failed} Tests fehlgeschlagen` : 'Test fehlgeschlagen', cause: 'failed' };
   }
-  if (pr.needsApproval) return { group: 'problem', text: 'Tests warten auf Freigabe' };
-  if (pr.review === 'CHANGES_REQUESTED') return { group: 'problem', text: 'Änderungen angefordert' };
+  if (pr.needsApproval) return { group: 'problem', text: 'Tests warten auf Freigabe', cause: 'approval' };
+  if (pr.review === 'CHANGES_REQUESTED') return { group: 'problem', text: 'Änderungen angefordert', cause: 'changes' };
   if (pr.rollup === 'PENDING' || pr.rollup === 'EXPECTED' || done < pr.checks.length || pr.unfinishedRuns) {
     return { group: 'running', text: done < pr.checks.length ? `${done} von ${pr.checks.length} Tests fertig` : 'Weitere Tests starten' };
   }
   if (pr.mergeable !== 'MERGEABLE' || pr.mergeState === 'UNKNOWN') {
     return { group: 'running', text: 'GitHub prüft auf Konflikte' };
   }
-  if (pr.mergeState === 'BEHIND') return { group: 'problem', text: `Branch ist nicht auf dem Stand von ${pr.base}` };
+  if (pr.mergeState === 'BEHIND') return { group: 'problem', text: `Branch ist nicht auf dem Stand von ${pr.base}`, cause: 'behind' };
   if (pr.mergeState === 'BLOCKED') {
-    return { group: 'problem', text: pr.review === 'REVIEW_REQUIRED' ? 'Review fehlt' : 'Durch Branch-Regeln blockiert' };
+    return pr.review === 'REVIEW_REQUIRED' ? { group: 'problem', text: 'Review fehlt', cause: 'review' }
+      : { group: 'problem', text: 'Durch Branch-Regeln blockiert', cause: 'blocked' };
   }
   if (pr.rollup === null) return { group: 'untested', text: 'Keine Tests vorhanden' };
   if (pr.rollup !== 'SUCCESS') return { group: 'problem', text: 'Unbekannter Teststatus' };
@@ -160,6 +185,13 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
       throw new Error(body?.errors?.[0]?.message ?? `GitHub antwortet mit Fehler ${res.status}.`);
     }
     return { data: body.data, errors: body.errors ?? [] };
+  }
+
+  async function change(action, id, want) {
+    const { data, errors } = await graphql(setState(action), { id });
+    if (errors.length || data[`${action}PullRequest`]?.pullRequest?.state !== want) {
+      throw new Error(errors[0]?.message ?? 'GitHub hat die Änderung nicht bestätigt.');
+    }
   }
 
   async function details(ids) {
@@ -211,6 +243,48 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
         throw new Error(errors[0]?.message ?? 'GitHub hat den Merge nicht bestätigt.');
       }
     },
+
+    close: (pr) => change('close', pr.id, 'CLOSED'),
+    reopen: (pr) => change('reopen', pr.id, 'OPEN'),
+
+    // Startet nur die fehlgeschlagenen Jobs eines Laufs neu. Das geht nur bei GitHub Actions.
+    async rerun(repo, runId) {
+      let res;
+      try {
+        res = await fetchFn(`https://api.github.com/repos/${repo}/actions/runs/${runId}/rerun-failed-jobs`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
+          cache: 'no-store',
+          signal: AbortSignal.timeout(30000),
+        });
+      } catch {
+        throw new Error('GitHub ist nicht erreichbar. Prüf deine Internetverbindung.');
+      }
+      if (res.status === 401) throw new AuthError('GitHub akzeptiert den Token nicht. Er ist falsch oder abgelaufen.');
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(`Tests nicht neu gestartet: ${body?.message ?? `Fehler ${res.status}`}`);
+      }
+    },
+
+    // Zuletzt gemergte und geschlossene PRs aus allen Repos, neueste zuerst.
+    async history() {
+      const all = [];
+      let after = null;
+      do {
+        const { data } = await graphql(HISTORY_QUERY, { after });
+        const page = data.viewer.repositories;
+        for (const repo of page.nodes) {
+          if (!repo || !CAN_WRITE.has(repo.viewerPermission)) continue;
+          all.push(...repo.pullRequests.nodes.filter(Boolean).map((p) => ({
+            id: p.id, number: p.number, title: p.title, url: p.url, repoName: repo.name, closedAt: p.closedAt,
+            merged: p.state === 'MERGED', canReopen: p.state === 'CLOSED' && p.isCrossRepository === false && !repo.isArchived,
+          })));
+        }
+        after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+      } while (after);
+      return all.sort((a, b) => b.closedAt.localeCompare(a.closedAt)).slice(0, HISTORY_MAX);
+    },
   };
 }
 
@@ -234,4 +308,22 @@ export async function mergeOne(api, shown, { allowUntested = false, tries = 10, 
   const { group, text } = classify(pr);
   if (group !== 'ready' && !(allowUntested && group === 'untested')) throw new Error(`Nicht gemergt: ${text}.`);
   await api.merge(pr);
+}
+
+async function current(api, shown) {
+  const pr = await api.get(shown.id);
+  if (!pr) throw new Error('Pull Request nicht mehr gefunden.');
+  if (pr.state !== 'OPEN') throw new Error('Pull Request ist nicht mehr offen.');
+  if (pr.headOid !== shown.headOid) throw new Error('Es gibt einen neuen Commit. Schau ihn dir an und versuch es dann erneut.');
+  return pr;
+}
+
+export async function closeOne(api, shown) {
+  await api.close(await current(api, shown));
+}
+
+export async function rerunFailed(api, shown) {
+  const pr = await current(api, shown);
+  if (!pr.failedRuns.length) throw new Error('Es gibt keine roten Tests mehr, die sich neu starten lassen.');
+  for (const run of pr.failedRuns) await api.rerun(pr.repo, run);
 }

@@ -9,10 +9,15 @@ Läuft auf Cloudflare Workers und lässt sich auf iPhone, Android und PC als App
 Kein Build, keine Abhängigkeiten.
 
 - `public/`: die App. `github.js` enthält die Regeln, wann gemergt werden darf
+- `public/advice.js`: Empfehlung pro PR und der Auftrag für „An Claude senden“
 - `worker/`: Server für Mitteilungen. Sieht jede Minute nach und schickt Web Push
 
 Gemergt wird mit der Methode, die im Repo voreingestellt ist. Direkt vor jedem Merge
 wird der PR neu geprüft: gleicher Commit, Tests grün, kein Konflikt.
+
+Schließen und „Tests neu starten“ fragen vorher nach. Neu starten geht nur bei GitHub Actions.
+„An Claude senden“ öffnet claude.ai/code mit fertigem Auftrag, abgeschickt wird er erst dort von Hand.
+Im Konto lässt sich der Knopf ausblenden.
 
 Läuft der Token ab, erinnert der Server 7, 3 und 1 Tag vorher per Mitteilung, die App zeigt
 einen Hinweis. Das Datum kennt nur der Server, deshalb geht das nur mit eingeschalteten Mitteilungen.

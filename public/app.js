@@ -15,7 +15,7 @@ const app = document.getElementById('app');
 const live = document.getElementById('live');
 const state = {
   api: null, demo: false, user: null, prs: null, partial: false, error: null, loginError: null,
-  repo: null, open: new Set(), failed: new Map(), merging: new Set(), batch: null, loading: false, updated: null,
+  repo: null, open: new Set(), failed: new Map(), merging: new Set(), merged: [], batch: null, loading: false, updated: null,
 };
 let timer = 0;
 let session = 0;
@@ -42,6 +42,7 @@ const SHAPES = {
   running: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6.5V12l3.5 2.2',
   problem: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8.7 8.7l6.6 6.6M15.3 8.7l-6.6 6.6',
   untested: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12h8',
+  merged: 'M7 8.5v7M7 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M7 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M17 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M7 8.5c.5 2.5 3 3.5 7.5 3.5',
   draft: 'M4 20l1-4.5L16.5 4 20 7.5 8.5 19 4 20',
   refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 4.5V11h-6.5',
   user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4.5 20.5c1-4 4-6 7.5-6s6.5 2 7.5 6',
@@ -52,6 +53,16 @@ const icon = (name) => svg('svg', {
   viewBox: '0 0 24 24', width: 22, height: 22, fill: 'none', stroke: 'currentColor',
   'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
 }, svg('path', { d: SHAPES[name] }));
+
+// Laufende Tests: der Ring füllt sich mit jedem fertigen Test.
+function progressRing(pr) {
+  const total = pr.checks.length;
+  const share = total ? pr.checks.filter((c) => c.state !== 'running').length / total : 0;
+  const ring = { cx: 12, cy: 12, r: 9.5, pathLength: 100 };
+  return svg('svg', { viewBox: '0 0 24 24', width: 22, height: 22, fill: 'none', 'stroke-width': 3, 'aria-hidden': 'true' },
+    svg('circle', { ...ring, class: 'ring-bg' }),
+    svg('circle', { ...ring, class: 'ring', transform: 'rotate(-90 12 12)', 'stroke-dasharray': `${Math.max(share * 100, 6)} 100` }));
+}
 
 const plural = (n) => `${n} ${n === 1 ? 'Pull Request' : 'Pull Requests'}`;
 const say = (text) => { live.textContent = text; };
@@ -110,7 +121,10 @@ async function merge(prs, allowUntested = false) {
     try {
       await mergeOne(api, pr, { allowUntested });
       done++;
-      if (mine === session) state.prs = state.prs.filter((p) => p.id !== pr.id);
+      if (mine === session) {
+        state.prs = state.prs.filter((p) => p.id !== pr.id);
+        state.merged.unshift(pr);
+      }
     } catch (err) {
       if (err instanceof AuthError) stop = err;
       else state.failed.set(pr.id, { text: err.message, oid: pr.headOid });
@@ -132,7 +146,7 @@ function start(api, demo = false) {
   session++;
   Object.assign(state, {
     api, demo, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
-    open: new Set(), failed: new Map(), merging: new Set(),
+    open: new Set(), failed: new Map(), merging: new Set(), merged: [],
   });
   refresh();
 }
@@ -168,7 +182,7 @@ function headline(ready, running, problem, total) {
   if (ready) return `${plural(ready)} ${ready === 1 ? 'kann' : 'können'} rein`;
   if (running) return `${plural(running)} noch in Prüfung`;
   if (problem) return `${plural(problem)} ${problem === 1 ? 'braucht' : 'brauchen'} dich`;
-  return total ? 'Nichts bereit zum Mergen' : 'Alles gemergt';
+  return total ? 'Nichts bereit zum Mergen' : 'Nichts offen';
 }
 
 function hero() {
@@ -183,6 +197,10 @@ function hero() {
     const time = state.updated.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
     sub = ready.length && rest ? `${rest} weitere offen, Stand ${time}` : `Stand ${time}`;
   }
+  if (state.batch) {
+    const current = state.prs.find((p) => state.merging.has(p.id));
+    if (current) sub = `${current.repoName} #${current.number}`;
+  }
   const go = ready.length > 0 || state.batch;
   return h('header', { cls: `hero${go ? ' go' : ''}` },
     h('div', { cls: 'bar' },
@@ -190,11 +208,14 @@ function hero() {
       h('button', { cls: `icon-btn${state.loading ? ' spin' : ''}`, 'data-key': 'refresh', 'aria-label': 'Aktualisieren', onclick: refresh }, icon('refresh')),
       h('button', { cls: 'icon-btn', 'data-key': 'account', 'aria-label': 'Konto', onclick: accountDialog },
         state.user?.avatar ? h('img', { src: state.user.avatar, alt: '' }) : icon('user'))),
-    h('h1', {}, headline(ready.length, running, inGroup('problem').length, prs.length)),
-    sub && h('p', { cls: 'sub' }, sub),
-    prs.length > 0 && graph(sorted),
-    go && h('button', { cls: 'big', 'data-key': 'all', disabled: Boolean(state.batch), onclick: () => merge(ready) },
-      state.batch ? 'Wird gemergt …' : ready.length === 1 ? 'Den grünen mergen' : `Alle ${ready.length} grünen mergen`));
+    h('div', { cls: 'lead' },
+      h('div', { cls: 'words' },
+        h('h1', {}, headline(ready.length, running, inGroup('problem').length, prs.length)),
+        sub && h('p', { cls: 'sub' }, sub)),
+      prs.length > 0 && graph(sorted),
+      go && h('div', { cls: 'dock' },
+        h('button', { cls: 'big', 'data-key': 'all', disabled: Boolean(state.batch), onclick: () => merge(ready) },
+          state.batch ? 'Wird gemergt …' : ready.length === 1 ? 'Den grünen mergen' : `Alle ${ready.length} grünen mergen`))));
 }
 
 function row(pr) {
@@ -205,7 +226,7 @@ function row(pr) {
   const toggle = () => { open ? state.open.delete(pr.id) : state.open.add(pr.id); render(); };
   const canMerge = group === 'ready' || group === 'untested';
   return h('li', { cls: 'row' },
-    h('span', { cls: `status ${group}` }, icon(group)),
+    h('span', { cls: `status ${group}` }, group === 'running' ? progressRing(pr) : icon(group)),
     h('button', { cls: 'main', 'data-key': `row-${pr.id}`, 'aria-expanded': String(open), onclick: toggle },
       h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
       h('span', { cls: 'title' }, pr.title),
@@ -240,7 +261,27 @@ function list() {
       return prs.length > 0 && h('section', { cls: 'group' },
         h('h2', {}, name, h('span', {}, ` ${prs.length}`)), h('ul', {}, prs.map(row)));
     }),
+    state.merged.length > 0 && h('section', { cls: 'group' },
+      h('h2', {}, 'Gerade gemergt', h('span', {}, ` ${state.merged.length}`)),
+      h('ul', {}, state.merged.map((pr) => h('li', { cls: 'row' },
+        h('span', { cls: 'status merged' }, icon('merged')),
+        h('a', { cls: 'main', href: pr.url, target: '_blank', rel: 'noopener' },
+          h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
+          h('span', { cls: 'title' }, pr.title)))))),
+    state.prs === null && !state.error && h('div', { cls: 'loading', 'aria-hidden': 'true' }, [1, 2, 3].map(() => h('div'))),
     state.prs?.length === 0 && h('p', { cls: 'empty' }, 'Gerade ist kein Pull Request offen. Neue erscheinen hier von selbst, solange die App offen ist.'));
+}
+
+// Eine installierte App hat auf dem iPhone einen eigenen Speicher: erst installieren, dann den Token eingeben.
+function installHint() {
+  if (matchMedia('(display-mode: standalone)').matches || navigator.standalone) return null;
+  if (/iPhone|iPad/.test(navigator.userAgent)) {
+    return h('p', { cls: 'note tip' }, 'Zuerst installieren: in Safari auf Teilen tippen, dann „Zum Home-Bildschirm“. Danach die App von dort öffnen und den Token erst da eingeben.');
+  }
+  if (/Android/.test(navigator.userAgent)) {
+    return h('p', { cls: 'note tip' }, 'Als App installieren: im Browser-Menü auf „App installieren“ oder „Zum Startbildschirm hinzufügen“ tippen.');
+  }
+  return null;
 }
 
 function login() {
@@ -257,9 +298,10 @@ function login() {
   return [
     h('header', { cls: 'hero go' },
       h('div', { cls: 'bar' }, h('span', { cls: 'name' }, 'Grünphase')),
-      h('h1', {}, 'Alle grünen Pull Requests auf einmal mergen'),
-      svg('svg', { viewBox: '0 0 340 104', class: 'graph', 'aria-hidden': 'true' }, svg('path', { class: 'trunk', d: 'M2 92H338' }), ...lanes)),
+      h('div', { cls: 'lead' }, h('div', { cls: 'words' }, h('h1', {}, 'Alle grünen Pull Requests auf einmal mergen')),
+        svg('svg', { viewBox: '0 0 340 104', class: 'graph', 'aria-hidden': 'true' }, svg('path', { class: 'trunk', d: 'M2 92H338' }), ...lanes))),
     h('main', { cls: 'sheet' },
+      installHint(),
       h('ol', { cls: 'steps' },
         h('li', {}, h('a', { href: TOKEN_URL, target: '_blank', rel: 'noopener' }, 'Token bei GitHub erstellen'), '. Das Recht „repo“ ist schon angehakt.'),
         h('li', {}, 'Ablaufdatum wählen und den Token kopieren.'),
@@ -269,7 +311,7 @@ function login() {
         h('div', { cls: 'field' }, input,
           h('button', { type: 'button', 'aria-label': 'Token anzeigen oder verbergen', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } }, icon('eye'))),
         state.loginError && h('p', { cls: 'err', role: 'alert' }, state.loginError),
-        h('button', { cls: 'big blue', type: 'submit' }, 'Verbinden'),
+        h('button', { cls: 'big', type: 'submit' }, 'Verbinden'),
         h('p', { cls: 'hint' }, 'Der Token bleibt auf diesem Gerät und geht nur an GitHub. Er kann in deinen Repos schreiben, gib ihn also niemandem.')),
       h('button', { cls: 'text-btn', onclick: () => start(createDemo(), true) }, 'Mit Beispieldaten ausprobieren')),
   ];
@@ -292,14 +334,19 @@ function render() {
   const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
   app.className = state.api ? '' : 'login';
   app.replaceChildren(...(state.api ? [hero(), list()] : login()));
+  app.classList.toggle('docked', Boolean(app.querySelector('.dock')));
   const pills = document.querySelector('.pills');
   if (pills) pills.scrollLeft = scroll;
   if (key) app.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 
-document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : refresh()));
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
-
-const saved = localStorage.getItem(TOKEN_KEY);
-if (saved) start(createGitHub(saved));
-else render();
+// In fremde Seiten eingebettet könnte jemand Klicks auf "Mergen" erschleichen. Dann startet die App gar nicht.
+if (window.top !== window.self) {
+  app.textContent = 'Grünphase läuft nicht in eingebetteten Seiten.';
+} else {
+  document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : refresh()));
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  const saved = localStorage.getItem(TOKEN_KEY);
+  if (saved) start(createGitHub(saved));
+  else render();
+}

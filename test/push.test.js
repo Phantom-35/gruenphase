@@ -56,7 +56,6 @@ test('Jedes Ergebnis wird genau einmal gemeldet', () => {
   assert.equal(r.news.length, 0);
   r = findNews(r.seen, [pr('A'), pr('B')]);
   assert.deepEqual(r.news.map((n) => n.pr.id), ['B']);
-  assert.equal(r.ready, 2);
   r = findNews(r.seen, [pr('B', { mergeable: 'UNKNOWN' })]);
   r = findNews(r.seen, [pr('B')]);
   assert.equal(r.news.length, 0, 'kurzes Nachrechnen meldet nicht doppelt');
@@ -74,8 +73,8 @@ test('PRs von außen und nicht lesbare lösen nichts aus', () => {
 });
 
 test('Mehrere Ergebnisse kommen gebündelt', () => {
-  const { news, ready } = findNews([], [pr('A'), pr('B'), pr('C', red)]);
-  const m = toMessages(news, ready);
+  const { news } = findNews([], [pr('A'), pr('B'), pr('C', red)]);
+  const m = toMessages(news, 2);
   assert.deepEqual(m.map((x) => x.title), ['2 Pull Requests sind grün', 'r #1: Test fehlgeschlagen']);
   assert.equal(m[0].ready, 2);
 });

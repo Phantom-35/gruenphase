@@ -355,12 +355,47 @@ label.option { cursor: pointer; }
 .option input:checked { background: var(--mint); box-shadow: inset 0 0 0 2px var(--mint); }
 .option input:checked::after { transform: translateX(22px); border-color: var(--brand); }
 .option input:disabled { opacity: .55; cursor: default; }
+/* Zeile unter einem vorgemerkten Pull Request */
+.tip-line.soon { display: flex; align-items: center; gap: 8px; color: var(--mint); }
+.tip-line.soon svg { flex: none; width: 18px; height: 18px; }
+
+summary { display: flex; align-items: center; gap: 12px; min-height: 52px; cursor: pointer; list-style: none; border-radius: 8px; }
+summary::-webkit-details-marker { display: none; }
+summary > svg { flex: none; width: 18px; height: 18px; color: var(--muted); transition: transform .2s; }
+details[open] > summary > svg { transform: rotate(180deg); }
+.repos summary { justify-content: space-between; font-weight: 600; }
+.repos .option { min-height: 54px; }
+.repos .hint { padding-bottom: 6px; }
+
+/* Änderungen eines Pull Requests: Zeilen brechen um, damit am Handy nichts seitlich verschwindet */
+.changes header h1 { margin-top: 6px; font-size: 1.5rem; overflow-wrap: anywhere; }
+.changes header p { margin: 8px 0 16px; color: #fff; }
+.files { padding: 6px var(--pad) 0; }
+.files .loading { padding: 16px 0; }
+.files > details + details { border-top: 1px solid var(--line); }
+.files .file { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; padding: 10px 0; }
+.files .file em { font-style: normal; font-weight: 400; color: var(--muted); }
+.files .count { display: flex; gap: 8px; font-size: .9375rem; }
+.files .count b { font-weight: 600; }
+.plus { color: var(--green); } .minus { color: var(--red); }
+.files .hint { padding: 0 0 16px; }
+.files > .merge { margin: 20px 0 8px; }
+.code { margin: 0 calc(12px - var(--pad)) 16px; padding: 8px 0; border-radius: 14px; background: var(--ground); font: .8125rem/1.55 ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; overflow: hidden; }
+.code > div { display: grid; grid-template-columns: 3.6em 1.2em minmax(0, 1fr); padding-right: 10px; }
+.code .no { text-align: right; padding-right: .8em; color: #7fa38a; user-select: none; }
+.code .sign { user-select: none; }
+.code .text { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; min-height: 1.55em; }
+.code .add { background: #0f3d1d; } .code .add .sign { color: var(--green); }
+.code .del { background: #46191b; } .code .del .sign { color: var(--red); }
+.code .hunk, .code .note { color: var(--muted); }
+.code .hunk:not(:first-child) { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 @keyframes page-up { from { transform: translateY(100%); } }
 @keyframes page-in { from { transform: translateX(100%); } }
 @keyframes fade { from { opacity: 0; } }
 @media (min-width: 700px) {
   dialog.settings { --pad: 32px; left: auto; width: 500px; animation-name: page-in; }
   dialog.settings.out { animation-name: page-in; }
+  dialog.changes { width: min(860px, 88vw); }
   dialog.settings::backdrop { background: rgb(2 12 6 / .72); transition: opacity .26s; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after, *::backdrop { animation: none !important; transition: none !important; } }

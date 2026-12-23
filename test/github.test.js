@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { parsePatch } from '../public/diff.js';
 import { AuthError, classify, createGitHub, mergeOne, toPullRequest } from '../public/github.js';
 
 const run = (conclusion, status = 'COMPLETED') => ({ __typename: 'CheckRun', name: 'ci', status, conclusion });
@@ -125,4 +126,38 @@ test('Ein bewährter Token übersteht eine kurze Ablehnung, ein neuer wird sofor
   calls = 0;
   await assert.rejects(api(2).login(), AuthError);
   assert.equal(calls, 1);
+});
+
+test('Branch wird nur gelöscht, wenn ihn wirklich niemand mehr braucht', async () => {
+  const gone = async (over = {}, branch = 'claude/x') => {
+    let deleted = false;
+    const now = {
+      state: 'MERGED', isCrossRepository: false, headRefName: branch, headRefOid: 'abc',
+      headRef: { id: 'REF', target: { oid: 'abc' }, associatedPullRequests: { totalCount: 0 } },
+      repository: { defaultBranchRef: { name: 'main' }, pullRequests: { totalCount: 0 } }, ...over,
+    };
+    const api = createGitHub('x', async (_, o) => {
+      if (JSON.parse(o.body).query.includes('deleteRef')) { deleted = true; return Response.json({ data: { deleteRef: {} } }); }
+      return Response.json({ data: { node: now } });
+    });
+    assert.equal(await api.removeBranch({ id: 'A', branch }), deleted);
+    return deleted;
+  };
+  const ref = { id: 'REF', target: { oid: 'abc' }, associatedPullRequests: { totalCount: 0 } };
+  const repository = { defaultBranchRef: { name: 'main' }, pullRequests: { totalCount: 0 } };
+  assert.equal(await gone(), true);
+  for (const over of [
+    { state: 'OPEN' }, { state: 'CLOSED' }, { isCrossRepository: true }, { headRef: null }, { headRefName: 'anders' },
+    { headRef: { ...ref, target: { oid: 'neu' } } }, { headRef: { ...ref, associatedPullRequests: { totalCount: 1 } } },
+    { repository: { ...repository, pullRequests: { totalCount: 1 } } }, { repository: { ...repository, defaultBranchRef: { name: 'claude/x' } } },
+  ]) assert.equal(await gone(over), false, JSON.stringify(over));
+  for (const branch of ['main', 'develop', 'staging', 'release/2.0']) assert.equal(await gone({}, branch), false, branch);
+});
+
+test('Änderungen einer Datei bekommen die richtigen Zeilennummern', () => {
+  const lines = parsePatch('@@ -10,3 +10,3 @@ function a() {\n gleich\n-alt\n+neu\n+-- mehr\n ende\n\\ No newline at end of file');
+  assert.deepEqual(lines.map((l) => [l.kind, l.number, l.text]), [
+    ['hunk', null, 'function a() {'], ['same', 10, 'gleich'], ['del', 11, 'alt'], ['add', 11, 'neu'], ['add', 12, '-- mehr'], ['same', 13, 'ende'],
+    ['note', null, 'Kein Zeilenumbruch am Ende der Datei'],
+  ]);
 });

@@ -3,13 +3,14 @@ import { canForce, classify } from './github.js';
 
 const FOR_CLAUDE = new Set(['failed', 'conflict', 'behind', 'changes']);
 
-// Liefert { text, primary, others }. Aktionen: claude | rerun | force | close
+// Liefert { text, primary, others }. Aktionen: claude | rerun | update | force | close
 export function advise(pr, claudeOn = true) {
   const { group, cause } = classify(pr);
   const failed = pr.checks.filter((c) => c.state === 'failed');
   const aborted = failed.length > 0 && failed.every((c) => c.aborted);
   const can = [];
   if (claudeOn && FOR_CLAUDE.has(cause)) can.push('claude');
+  if (cause === 'behind') can.unshift('update');
   if (cause === 'failed' && pr.failedRuns.length) can.push('rerun');
   // Abgebrochene Tests sagen nichts über den Code, da lohnt sich zuerst ein zweiter Versuch.
   if (aborted && can.includes('rerun')) can.reverse();
@@ -27,7 +28,7 @@ function advice(pr, group, cause, primary, aborted, canRerun) {
       if (canRerun) return 'Sieh dir den roten Test an. Lag es nicht am Code, starte ihn neu.';
       return 'Sieh dir den roten Test an, er lässt sich von hier nicht neu starten.';
     case 'conflict': return primary ? 'Lass Claude den Konflikt lösen.' : `Hol den Stand von ${pr.base} in den Branch und lös den Konflikt.`;
-    case 'behind': return primary ? `Lass Claude den Stand von ${pr.base} holen.` : `Aktualisier den Branch auf GitHub mit dem Stand von ${pr.base}.`;
+    case 'behind': return `Hol den Stand von ${pr.base} in den Branch. Danach laufen die Tests noch einmal.`;
     case 'changes': return primary ? 'Lass Claude die Anmerkungen aus dem Review umsetzen.' : 'Setz die Anmerkungen aus dem Review um.';
     case 'approval': return 'Gib die Tests auf GitHub frei.';
     case 'unreadable': return 'Prüf auf GitHub, ob dein Token Zugriff auf dieses Repo hat.';

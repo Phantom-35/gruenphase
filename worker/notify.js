@@ -6,17 +6,15 @@ export function findNews(seen, prs, partial = false) {
   const open = new Set(prs.map((p) => `${p.id}:${p.headOid}`));
   const known = new Set((seen ?? []).filter((k) => partial || open.has(k.slice(0, k.lastIndexOf(':')))));
   const news = [];
-  let ready = 0;
   for (const pr of prs) {
     const { group, text } = classify(pr);
-    if (group === 'ready') ready++;
     if (group !== 'ready' && (group !== 'problem' || pr.unreadable)) continue;
     const key = `${pr.id}:${pr.headOid}:${group}`;
     if (known.has(key)) continue;
     known.add(key);
     news.push({ pr, group, text });
   }
-  return { news: seen === null ? [] : news, seen: [...known], ready };
+  return { news: seen === null ? [] : news, seen: [...known] };
 }
 
 const short = (s, n = 120) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);

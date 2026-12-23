@@ -8,6 +8,7 @@ const GROUPS = [
   ['running', 'Tests laufen'],
   ['problem', 'Braucht dich'],
   ['untested', 'Ohne Tests'],
+  ['outside', 'Von außen'],
   ['draft', 'Entwürfe'],
 ];
 
@@ -41,6 +42,7 @@ const SHAPES = {
   ready: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7.5 12.3l3 3 6-6.4',
   running: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6.5V12l3.5 2.2',
   problem: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8.7 8.7l6.6 6.6M15.3 8.7l-6.6 6.6',
+  outside: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4.5 20.5c1-4 4-6 7.5-6s6.5 2 7.5 6',
   untested: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12h8',
   merged: 'M7 8.5v7M7 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M7 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M17 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M7 8.5c.5 2.5 3 3.5 7.5 3.5',
   draft: 'M4 20l1-4.5L16.5 4 20 7.5 8.5 19 4 20',
@@ -228,9 +230,9 @@ function row(pr) {
   return h('li', { cls: 'row' },
     h('span', { cls: `status ${group}` }, group === 'running' ? progressRing(pr) : icon(group)),
     h('button', { cls: 'main', 'data-key': `row-${pr.id}`, 'aria-expanded': String(open), onclick: toggle },
-      h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
+      h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}${pr.author === state.user?.login ? '' : ` von ${pr.author}`}`),
       h('span', { cls: 'title' }, pr.title),
-      h('span', { cls: 'why' }, text)),
+      h('span', { cls: 'why' }, /^(main|master)$/.test(pr.base) ? text : `${text}, Ziel: ${pr.base}`)),
     canMerge ? h('button', {
       cls: `merge${group === 'untested' ? ' quiet' : ''}`, 'data-key': `merge-${pr.id}`, disabled: Boolean(state.batch),
       'aria-label': `${pr.repoName} #${pr.number} mergen`, onclick: () => merge([pr], group === 'untested'),

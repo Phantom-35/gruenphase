@@ -20,11 +20,14 @@ const DETAIL_QUERY = `query($ids: [ID!]!) {
   nodes(ids: $ids) {
     ... on PullRequest {
       id number title url state isDraft createdAt
+      isCrossRepository author { login }
       headRefName baseRefName headRefOid
       mergeable mergeStateStatus reviewDecision
       additions deletions changedFiles
       repository { name nameWithOwner viewerDefaultMergeMethod }
-      commits(last: 1) { nodes { commit { statusCheckRollup {
+      commits(last: 1) { nodes { commit {
+        checkSuites(first: 100) { nodes { status conclusion workflowRun { id } } }
+        statusCheckRollup {
         state
         contexts(first: 100) { nodes {
           __typename
@@ -58,7 +61,10 @@ function checkState(node) {
 }
 
 export function toPullRequest(node, unreadable = false) {
-  const rollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup ?? null;
+  const commit = node.commits?.nodes?.[0]?.commit;
+  const rollup = commit?.statusCheckRollup ?? null;
+  // Nur Actions-Läufe zählen. Manche Apps legen Suites an, die nie fertig werden.
+  const runs = (commit?.checkSuites?.nodes ?? []).filter((s) => s?.workflowRun);
   return {
     id: node.id,
     number: node.number,
@@ -66,6 +72,11 @@ export function toPullRequest(node, unreadable = false) {
     url: node.url,
     state: node.state,
     draft: node.isDraft,
+    author: node.author?.login ?? 'unbekannt',
+    // Im Zweifel fremd: nur ein klares false zählt als Branch aus dem eigenen Repo.
+    outside: node.isCrossRepository !== false,
+    needsApproval: runs.some((s) => s.conclusion === 'ACTION_REQUIRED'),
+    unfinishedRuns: runs.some((s) => s.status !== 'COMPLETED'),
     createdAt: node.createdAt,
     branch: node.headRefName,
     base: node.baseRefName,
@@ -90,31 +101,36 @@ export function toPullRequest(node, unreadable = false) {
   };
 }
 
-// group: ready | running | problem | untested | draft
+// group: ready | running | problem | untested | outside | draft
 export function classify(pr) {
   const failed = pr.checks.filter((c) => c.state === 'failed').length;
   const done = pr.checks.filter((c) => c.state !== 'running').length;
+  const passed = pr.checks.filter((c) => c.state === 'ok').length;
 
+  // Wer aus einem Fork kommt, bestimmt seine Tests selbst. Grün beweist dann nichts.
+  if (pr.outside) return { group: 'outside', text: 'Aus einem Fork, bitte auf GitHub prüfen' };
   if (pr.draft) return { group: 'draft', text: 'Entwurf' };
   if (pr.mergeable === 'CONFLICTING') return { group: 'problem', text: `Konflikt mit ${pr.base}` };
   if (pr.unreadable) return { group: 'problem', text: 'Teststatus nicht lesbar, Token-Rechte prüfen' };
   if (pr.rollup === 'FAILURE' || pr.rollup === 'ERROR' || failed) {
     return { group: 'problem', text: failed > 1 ? `${failed} Tests fehlgeschlagen` : 'Test fehlgeschlagen' };
   }
-  if (pr.rollup === 'PENDING' || pr.rollup === 'EXPECTED' || done < pr.checks.length) {
-    return { group: 'running', text: pr.checks.length ? `${done} von ${pr.checks.length} Tests fertig` : 'Tests starten' };
+  if (pr.needsApproval) return { group: 'problem', text: 'Tests warten auf Freigabe' };
+  if (pr.review === 'CHANGES_REQUESTED') return { group: 'problem', text: 'Änderungen angefordert' };
+  if (pr.rollup === 'PENDING' || pr.rollup === 'EXPECTED' || done < pr.checks.length || pr.unfinishedRuns) {
+    return { group: 'running', text: done < pr.checks.length ? `${done} von ${pr.checks.length} Tests fertig` : 'Weitere Tests starten' };
   }
   if (pr.mergeable !== 'MERGEABLE' || pr.mergeState === 'UNKNOWN') {
     return { group: 'running', text: 'GitHub prüft auf Konflikte' };
   }
   if (pr.mergeState === 'BEHIND') return { group: 'problem', text: `Branch ist nicht auf dem Stand von ${pr.base}` };
   if (pr.mergeState === 'BLOCKED') {
-    const why = { CHANGES_REQUESTED: 'Änderungen angefordert', REVIEW_REQUIRED: 'Review fehlt' };
-    return { group: 'problem', text: why[pr.review] ?? 'Durch Branch-Regeln blockiert' };
+    return { group: 'problem', text: pr.review === 'REVIEW_REQUIRED' ? 'Review fehlt' : 'Durch Branch-Regeln blockiert' };
   }
   if (pr.rollup === null) return { group: 'untested', text: 'Keine Tests vorhanden' };
   if (pr.rollup !== 'SUCCESS') return { group: 'problem', text: 'Unbekannter Teststatus' };
-  return { group: 'ready', text: pr.checks.length === 1 ? 'Test grün' : `Alle ${pr.checks.length} Tests grün` };
+  if (!passed) return { group: 'untested', text: 'Alle Tests wurden übersprungen' };
+  return { group: 'ready', text: passed === 1 ? '1 Test grün' : `${passed} Tests grün` };
 }
 
 export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
@@ -203,6 +219,7 @@ export async function mergeOne(api, shown, { allowUntested = false, tries = 10, 
   if (pr.state === 'MERGED') return;
   if (pr.state !== 'OPEN') throw new Error('Pull Request wurde geschlossen.');
   if (pr.headOid !== shown.headOid) throw new Error('Es gibt einen neuen Commit. Schau ihn dir an und merge dann erneut.');
+  if (pr.base !== shown.base) throw new Error(`Das Ziel ist jetzt ${pr.base}. Schau es dir an und merge dann erneut.`);
   const { group, text } = classify(pr);
   if (group !== 'ready' && !(allowUntested && group === 'untested')) throw new Error(`Nicht gemergt: ${text}.`);
   await api.merge(pr);

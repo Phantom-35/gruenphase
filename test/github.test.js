@@ -5,7 +5,7 @@ import { classify, createGitHub, mergeOne, toPullRequest } from '../public/githu
 const run = (conclusion, status = 'COMPLETED') => ({ __typename: 'CheckRun', name: 'ci', status, conclusion });
 function node(over = {}, rollup = { state: 'SUCCESS', contexts: { nodes: [run('SUCCESS')] } }) {
   return {
-    id: 'A', number: 1, title: 't', state: 'OPEN', isDraft: false, headRefOid: 'abc', baseRefName: 'main',
+    id: 'A', number: 1, title: 't', state: 'OPEN', isDraft: false, isCrossRepository: false, author: { login: 'ich' }, headRefOid: 'abc', baseRefName: 'main',
     mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null,
     repository: { name: 'r', nameWithOwner: 'o/r', viewerDefaultMergeMethod: 'MERGE' },
     commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] }, ...over,
@@ -24,6 +24,24 @@ test('Einordnung', () => {
   assert.equal(group({}, { state: 'PENDING', contexts: { nodes: [run(null, 'IN_PROGRESS')] } }), 'running');
   assert.equal(group({}, { state: 'FAILURE', contexts: { nodes: [run('FAILURE')] } }), 'problem');
   assert.equal(group({}, { state: 'WASNEUES', contexts: { nodes: [] } }), 'problem');
+});
+
+const suites = (...nodes) => ({ commits: { nodes: [{ commit: {
+  statusCheckRollup: { state: 'SUCCESS', contexts: { nodes: [run('SUCCESS')] } }, checkSuites: { nodes },
+} }] } });
+
+test('PRs aus Forks sind nie bereit, auch nicht bei fehlender Angabe', () => {
+  assert.equal(group({ isCrossRepository: true }), 'outside');
+  assert.equal(group({ isCrossRepository: undefined }), 'outside');
+  assert.equal(group({ isCrossRepository: true }, null), 'outside');
+});
+
+test('Grün heißt: wirklich gelaufen und nichts steht mehr aus', () => {
+  assert.equal(group({}, { state: 'SUCCESS', contexts: { nodes: [run('SKIPPED')] } }), 'untested');
+  assert.equal(group(suites({ status: 'QUEUED', workflowRun: { id: 1 } })), 'running');
+  assert.equal(group(suites({ status: 'COMPLETED', conclusion: 'ACTION_REQUIRED', workflowRun: { id: 1 } })), 'problem');
+  assert.equal(group(suites({ status: 'QUEUED', workflowRun: null })), 'ready');
+  assert.equal(group({ reviewDecision: 'CHANGES_REQUESTED' }), 'problem');
 });
 
 test('Nicht lesbarer Teststatus gilt nie als "keine Tests"', async () => {
@@ -46,7 +64,7 @@ test('Grün wird gemergt, auch wenn GitHub erst noch rechnet', async () => {
 
 test('Was sich seit der Anzeige geändert hat, wird nicht gemergt', async () => {
   for (const now of [
-    node({ headRefOid: 'neu' }), node({ mergeable: 'CONFLICTING' }), node({ state: 'CLOSED' }),
+    node({ headRefOid: 'neu' }), node({ baseRefName: 'anders' }), node({ isCrossRepository: true }), node({ mergeable: 'CONFLICTING' }), node({ state: 'CLOSED' }),
     node({ mergeable: 'UNKNOWN' }), node({}, null), node({}, { state: 'PENDING', contexts: { nodes: [] } }),
   ]) {
     const api = fake(now);

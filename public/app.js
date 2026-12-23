@@ -3,6 +3,7 @@ import { advise, claudePrompt, claudeUrl } from './advice.js';
 import { createDemo } from './demo.js';
 import { RENEW_URL, expiryText, stage } from './expiry.js';
 import * as push from './push.js';
+import { RELEASED, VERSION } from './version.js';
 
 const TOKEN_KEY = 'gruenphase.token';
 const LATER_KEY = 'gruenphase.push-spaeter';
@@ -54,6 +55,7 @@ const SHAPES = {
   merged: 'M7 8.5v7M7 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M7 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M17 14.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5M7 8.5c.5 2.5 3 3.5 7.5 3.5',
   down: 'M6 9l6 6 6-6',
   draft: 'M4 20l1-4.5L16.5 4 20 7.5 8.5 19 4 20',
+  close: 'M6 6l12 12M18 6L6 18',
   refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 4.5V11h-6.5',
   user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4.5 20.5c1-4 4-6 7.5-6s6.5 2 7.5 6',
   eye: 'M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
@@ -76,6 +78,24 @@ function progressRing(pr) {
 
 const plural = (n) => `${n} ${n === 1 ? 'Pull Request' : 'Pull Requests'}`;
 const say = (text) => { live.textContent = text; };
+
+// Große Rückmeldung nach jeder Aktion. Liegt außerhalb von #app, damit Neuzeichnen sie nicht wegnimmt.
+let resultTimer = 0;
+function showResult(kind, symbol, title, lines = []) {
+  document.querySelector('.result')?.remove();
+  clearTimeout(resultTimer);
+  const card = h('section', { cls: `result ${kind}` },
+    h('span', { cls: 'seal' }, icon(symbol)),
+    h('div', { cls: 'words' },
+      h('h2', {}, title),
+      lines.slice(0, 4).map((l) => h('p', {}, l)),
+      lines.length > 4 && h('p', {}, `und ${lines.length - 4} weitere`)),
+    h('button', { cls: 'icon-btn', 'aria-label': 'Meldung schließen', onclick: () => card.remove() }, icon('close')));
+  document.body.append(card);
+  say([title, ...lines].join('. '));
+  resultTimer = setTimeout(() => card.remove(), kind === 'bad' ? 9000 : 6000);
+}
+const label = (pr) => `${pr.repoName} #${pr.number}: ${pr.title}`;
 
 // ---------- Daten ----------
 const visible = () => (state.prs ?? []).filter((p) => !state.repo || p.repo === state.repo);
@@ -121,7 +141,8 @@ async function merge(prs, allowUntested = false) {
   if (state.merging.size || state.batch || !prs.length) return;
   const mine = session;
   const { api } = state;
-  let done = 0;
+  const done = [];
+  let reason = null;
   let stop = null;
   state.batch = { index: 0, total: prs.length };
   for (const pr of prs) {
@@ -131,7 +152,7 @@ async function merge(prs, allowUntested = false) {
     render();
     try {
       await mergeOne(api, pr, { allowUntested });
-      done++;
+      done.push(pr);
       if (mine === session) {
         state.prs = state.prs.filter((p) => p.id !== pr.id);
         state.merged.unshift(pr);
@@ -139,6 +160,7 @@ async function merge(prs, allowUntested = false) {
     } catch (err) {
       if (err instanceof AuthError) stop = err;
       else state.failed.set(pr.id, { text: err.message, oid: pr.headOid });
+      reason ??= err.message;
     }
     if (mine !== session) return;
     if (stop) break;
@@ -146,25 +168,29 @@ async function merge(prs, allowUntested = false) {
   state.merging = new Set();
   state.batch = null;
   if (stop) return logout(stop.message);
-  const left = prs.length - done;
+  const left = prs.length - done.length;
   if (state.historyOpen) loadHistory();
-  say(`${done} gemergt${left ? `, ${left} nicht gemergt` : ''}.`);
+  if (!done.length) showResult('bad', 'problem', 'Nicht gemergt', [left > 1 ? `${left} Pull Requests sind noch offen. Der Grund steht jeweils dabei.` : reason]);
+  else {
+    showResult('merged', 'merged', prs.length === 1 ? 'Erfolgreich gemergt' : left ? `${done.length} von ${prs.length} gemergt` : `${plural(done.length)} gemergt`,
+      [...(left ? [`${left} ${left === 1 ? 'ist' : 'sind'} noch offen. Der Grund steht jeweils dabei.`] : []), ...done.map(label)]);
+  }
   render();
   state.loading = false;
   refresh();
 }
 
 // Schließen, wieder öffnen und Tests neu starten: ein PR, eine Aktion, danach neu laden.
-async function act(pr, label, done, run) {
+async function act(pr, doing, done, run) {
   if (state.acting.has(pr.id) || state.batch) return;
   const mine = session;
-  state.acting.set(pr.id, label);
+  state.acting.set(pr.id, doing);
   state.failed.delete(pr.id);
   render();
   try {
     await run(state.api);
     if (mine !== session) return;
-    say(done);
+    showResult(...done, [label(pr)]);
     // Ein laufendes Laden kennt die Änderung noch nicht. Erst abwarten, dann frisch holen.
     while (state.loading && mine === session) await sleep(200);
     if (mine !== session) return;
@@ -174,6 +200,7 @@ async function act(pr, label, done, run) {
     if (mine !== session) return;
     if (err instanceof AuthError) return logout(err.message);
     state.failed.set(pr.id, { text: err.message, oid: pr.headOid });
+    showResult('bad', 'problem', 'Hat nicht geklappt', [err.message]);
   }
   if (mine !== session) return;
   state.acting.delete(pr.id);
@@ -224,6 +251,7 @@ async function setPush(on) {
   state.push = await push.isOn();
   state.pushBusy = false;
   render();
+  if (!state.pushError) showResult('ready', 'ready', state.push ? 'Mitteilungen sind an' : 'Mitteilungen sind aus');
 }
 
 function connect(token) {
@@ -329,7 +357,7 @@ function openDialog(...kids) {
 function ask(pr, { title, text, yes, danger }, go) {
   const dialog = openDialog(
     h('h2', { id: 'dlg' }, title),
-    h('p', { cls: 'which' }, `${pr.repoName} #${pr.number}: ${pr.title}`),
+    h('p', { cls: 'which' }, label(pr)),
     h('p', {}, text),
     h('button', { cls: `big${danger ? ' danger' : ''}`, onclick: () => { dialog.close(); go(); } }, yes),
     h('button', { cls: 'big dark', autofocus: true, onclick: () => dialog.close() }, 'Abbrechen'));
@@ -338,19 +366,19 @@ function ask(pr, { title, text, yes, danger }, go) {
 const askClose = (pr) => ask(pr, {
   title: 'Pull Request schließen?', yes: 'Schließen', danger: true,
   text: 'Er wird nicht gemergt. Der Branch bleibt erhalten, und im Verlauf kannst du ihn wieder öffnen.',
-}, () => act(pr, 'Wird geschlossen …', 'Pull Request geschlossen.', (api) => closeOne(api, pr)));
+}, () => act(pr, 'Wird geschlossen …', ['closed', 'problem', 'Pull Request geschlossen'], (api) => closeOne(api, pr)));
 
 const askRerun = (pr) => ask(pr, {
   title: 'Tests neu starten?', yes: 'Neu starten',
   text: 'Nur die fehlgeschlagenen Tests laufen noch einmal. Das verbraucht Actions-Minuten bei GitHub.',
-}, () => act(pr, 'Tests starten neu …', 'Tests neu gestartet.', async (api) => {
+}, () => act(pr, 'Tests starten neu …', ['running', 'refresh', 'Tests neu gestartet'], async (api) => {
   await rerunFailed(api, pr);
   await sleep(state.demo ? 0 : 4000); // GitHub meldet den neuen Lauf erst nach ein paar Sekunden.
 }));
 
 const askReopen = (pr) => ask(pr, {
   title: 'Wieder öffnen?', yes: 'Wieder öffnen', text: 'Der Pull Request erscheint dann wieder in der Liste.',
-}, () => act(pr, 'Wird geöffnet …', 'Pull Request wieder geöffnet.', (api) => api.reopen(pr)));
+}, () => act(pr, 'Wird geöffnet …', ['ready', 'ready', 'Wieder geöffnet'], (api) => api.reopen(pr)));
 
 // Es wird nichts automatisch gesendet: Auftrag ansehen, bei Bedarf ändern, dann selbst bei Claude abschicken.
 function claudeDialog(pr) {
@@ -463,6 +491,7 @@ function renewDialog() {
       localStorage.removeItem(EXPIRES_KEY);
       dialog.close();
       connect(token);
+      showResult('ready', 'ready', 'Token erneuert');
     } catch (err) {
       error.textContent = err.message;
       error.hidden = false;
@@ -486,7 +515,10 @@ const when = (iso) => {
   return days === 0 ? 'heute' : days === 1 ? 'gestern' : `am ${new Date(iso).toLocaleDateString('de-DE', { day: 'numeric', month: 'long' })}`;
 };
 
-function history() {
+const versionText = () => `Version ${VERSION} vom ${new Date(`${RELEASED}T12:00:00`).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+const versionLine = () => h('p', { cls: 'version' }, versionText());
+
+function historySection() {
   if (!state.prs) return null;
   const open = state.historyOpen;
   const toggle = () => { state.historyOpen = !open; render(); if (!open) loadHistory(); };
@@ -538,7 +570,8 @@ function list() {
           h('span', { cls: 'title' }, pr.title)))))),
     state.prs === null && !state.error && h('div', { cls: 'loading', 'aria-hidden': 'true' }, [1, 2, 3].map(() => h('div'))),
     state.prs?.length === 0 && h('p', { cls: 'empty' }, 'Gerade ist kein Pull Request offen. Neue erscheinen hier von selbst, solange die App offen ist.'),
-    history());
+    historySection(),
+    versionLine());
 }
 
 // Eine installierte App hat auf dem iPhone einen eigenen Speicher: erst installieren, dann den Token eingeben.
@@ -582,7 +615,8 @@ function login() {
         state.loginError && h('p', { cls: 'err', role: 'alert' }, state.loginError),
         h('button', { cls: 'big', type: 'submit' }, 'Verbinden'),
         h('p', { cls: 'hint' }, 'Der Token bleibt auf diesem Gerät und geht nur an GitHub. Er kann in deinen Repos schreiben, gib ihn also niemandem.')),
-      h('button', { cls: 'text-btn', onclick: () => start(createDemo(), true) }, 'Mit Beispieldaten ausprobieren')),
+      h('button', { cls: 'text-btn', onclick: () => start(createDemo(), true) }, 'Mit Beispieldaten ausprobieren'),
+      versionLine()),
   ];
 }
 
@@ -621,7 +655,7 @@ function render() {
 // ---------- Aktuell bleiben, auch als installierte App ohne Neuladen-Knopf ----------
 let version = null;
 async function fingerprint() {
-  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'expiry.js', 'styles.css'];
+  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'expiry.js', 'version.js', 'styles.css'];
   try {
     const tags = await Promise.all(files.map(async (f) => {
       const res = await fetch(f, { method: 'HEAD', cache: 'no-store' });

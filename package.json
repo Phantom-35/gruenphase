@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.mjs --open",
     "test": "node --test",
-    "deploy": "npm test && npx --yes wrangler@4.177.0 deploy"
+    "version": "node version.mjs",
+    "deploy": "node version.mjs && npm test && npx --yes wrangler@4.177.0 deploy"
   }
 }

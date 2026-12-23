@@ -26,6 +26,9 @@ einen Hinweis. Das Datum kennt nur der Server, deshalb geht das nur mit eingesch
 
     npm run deploy
 
+Das zählt auch die Version hoch, die unten in der App steht (`version.mjs`). Danach
+`public/version.js` mit einchecken.
+
 Einmalig beim Einrichten: `account_id`, `database_id` und `ALLOWED_LOGIN` in `wrangler.jsonc`
 anpassen, dann `npx wrangler d1 migrations apply gruenphase --remote` und
 `node worker/keys.mjs | npx wrangler secret bulk`.

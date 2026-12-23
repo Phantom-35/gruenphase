@@ -262,7 +262,7 @@ async function setPush(on) {
   state.push = await push.isOn();
   state.pushBusy = false;
   render();
-  if (!state.pushError) showResult('ready', 'ready', state.push ? 'Mitteilungen sind an' : 'Mitteilungen sind aus');
+  if (!state.pushError && !updateSettings) showResult('ready', 'ready', state.push ? 'Mitteilungen sind an' : 'Mitteilungen sind aus');
 }
 
 function connect(token) {
@@ -380,7 +380,7 @@ function hero() {
     h('div', { cls: 'bar' },
       brand(),
       h('button', { cls: `icon-btn${state.loading ? ' spin' : ''}`, 'data-key': 'refresh', 'aria-label': 'Aktualisieren', onclick: refresh }, icon('refresh')),
-      h('button', { cls: 'icon-btn', 'data-key': 'account', 'aria-label': 'Konto', onclick: accountDialog },
+      h('button', { cls: 'icon-btn', 'data-key': 'account', 'aria-label': 'Einstellungen', onclick: settingsPage },
         state.user?.avatar ? h('img', { src: state.user.avatar, alt: '' }) : icon('user'))),
     h('div', { cls: 'lead' },
       h('div', { cls: 'words' },
@@ -707,28 +707,78 @@ function login() {
   ];
 }
 
-function accountDialog() {
-  const dialog = h('dialog', { 'aria-labelledby': 'dlg' });
-  dialog.append(...[
-    h('h2', { id: 'dlg' }, state.user?.login ?? 'Konto'),
-    h('p', {}, state.demo ? 'Du siehst Beispieldaten. Hier wird nichts wirklich gemergt.' : 'Abmelden löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.'),
-    state.expires && h('p', {}, `Dein Token gilt bis ${new Date(state.expires).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })}.`),
-    !state.demo && h('p', {}, state.push ? 'Mitteilungen sind auf diesem Gerät an.' : push.supported() ? PUSH_INFO : 'Mitteilungen gehen nur in der installierten App. Auf dem iPhone brauchst du iOS 16.4 oder neuer.'),
-    !state.demo && push.supported() && h('button', { cls: 'big', onclick: () => { dialog.close(); setPush(!state.push).then(() => { if (state.pushError) accountDialog(); }); } }, state.push ? 'Mitteilungen ausschalten' : 'Mitteilungen einschalten'),
-    state.pushError && h('p', { cls: 'err', role: 'alert' }, state.pushError),
-    !state.demo && h('button', { cls: 'big dark', onclick: () => { dialog.addEventListener('close', () => setTimeout(renewDialog)); dialog.close(); } }, 'Token erneuern'),
-    h('label', { cls: 'switch' },
-      h('input', { type: 'checkbox', checked: claudeOn(), onchange: (e) => { e.target.checked ? localStorage.removeItem(CLAUDE_OFF_KEY) : localStorage.setItem(CLAUDE_OFF_KEY, '1'); render(); } }),
-      '„An Claude senden“ anzeigen'),
-    h('button', { cls: 'big dark', onclick: () => dialog.close() }, 'Fertig'),
-    h('button', { cls: 'big dark', onclick: async () => { dialog.close(); const { token } = state; logout(); if (token) await push.turnOff(token).catch(() => {}); } }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
-  ].filter(Boolean));
-  dialog.addEventListener('close', () => dialog.remove());
+// Einstellungen: am Handy eine ganze Seite, am PC eine Spalte rechts.
+let updateSettings = null;
+function settingsPage() {
+  if (document.querySelector('dialog')) return;
+  const leave = () => {
+    dialog.classList.add('out');
+    setTimeout(() => dialog.close(), 260);
+  };
+  const toggle = (props, title, text) => {
+    const id = `s-${props['data-key']}`;
+    return h('label', { cls: 'option' },
+      h('span', {}, h('b', {}, title), h('span', { id }, text)),
+      h('input', { type: 'checkbox', role: 'switch', 'aria-describedby': id, ...props }));
+  };
+
+  const face = h('span', { cls: 'face' });
+  const name = h('h1', { id: 'dlg' });
+  const about = h('p', {}, state.demo ? 'Hier wird nichts wirklich gemergt' : 'Mit GitHub verbunden');
+
+  const canPush = push.supported();
+  const pushRow = toggle({ 'data-key': 'push', disabled: !canPush, onchange: () => setPush(!state.push) }, 'Auf diesem Gerät',
+    canPush ? 'Sobald ein Pull Request grün ist oder dich braucht.' : 'Das geht nur in der installierten App. Auf dem iPhone brauchst du iOS 16.4 oder neuer.');
+  const pushError = h('p', { cls: 'err', role: 'alert' });
+
+  const until = h('b');
+  const left = h('span');
+
+  const dialog = h('dialog', { cls: 'settings', 'aria-labelledby': 'dlg' },
+    h('header', {},
+      h('div', { cls: 'bar' }, h('span', { cls: 'name' }, 'Einstellungen'),
+        h('button', { cls: 'icon-btn', 'aria-label': 'Schließen', onclick: leave }, icon('close'))),
+      h('div', { cls: 'who' }, face, h('div', {}, name, about)),
+      svg('svg', { viewBox: '0 0 600 52', class: 'stem', 'aria-hidden': 'true' }, svg('path', { d: 'M44 0C44 28 58 38 92 38H620' }))),
+    h('div', { cls: 'page' },
+      !state.demo && h('section', {}, h('h2', {}, 'Mitteilungen'), pushRow, pushError, canPush && h('p', { cls: 'hint' }, PUSH_INFO)),
+      !state.demo && h('section', {}, h('h2', {}, 'GitHub-Token'),
+        h('div', { cls: 'option' }, h('span', {}, until, left),
+          h('button', { cls: 'merge', 'aria-label': 'Token erneuern', onclick: () => { dialog.addEventListener('close', () => setTimeout(renewDialog)); dialog.close(); } }, 'Erneuern'))),
+      h('section', {}, h('h2', {}, 'Pull Requests'),
+        toggle({ 'data-key': 'claude', checked: claudeOn(), onchange: (e) => { e.target.checked ? localStorage.removeItem(CLAUDE_OFF_KEY) : localStorage.setItem(CLAUDE_OFF_KEY, '1'); render(); } },
+          '„An Claude senden“ anzeigen', 'Der Knopf erscheint, wenn Claude ein Problem beheben könnte.')),
+      h('section', { cls: 'end' },
+        h('button', { cls: 'merge quiet', onclick: async () => { dialog.close(); const { token } = state; logout(); if (token) await push.turnOff(token).catch(() => {}); } }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
+        !state.demo && h('p', { cls: 'hint' }, 'Löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.')),
+      versionLine()));
+
+  updateSettings = () => {
+    name.textContent = state.demo ? 'Beispieldaten' : state.user?.login ?? 'Dein Konto';
+    if (!face.firstChild || (state.user?.avatar && face.firstChild.tagName !== 'IMG')) face.replaceChildren(state.user?.avatar ? h('img', { src: state.user.avatar, alt: '' }) : icon('user'));
+    const box = pushRow.querySelector('input');
+    box.checked = state.pushBusy ? !state.push : Boolean(state.push);
+    box.disabled = !canPush || state.pushBusy;
+    pushError.textContent = state.pushError ?? '';
+    pushError.hidden = !state.pushError;
+    until.textContent = state.expires ? `Gilt bis ${new Date(state.expires).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })}` : 'Verbunden';
+    left.textContent = state.expires ? `${expiryText(state.expires).replace('Dein GitHub-Token läuft', 'Läuft').replace('Dein GitHub-Token ist', 'Ist')}.` : 'Wann er abläuft, erfährst du hier, sobald Mitteilungen an sind.';
+    left.classList.toggle('soon', Boolean(stage(state.expires)));
+  };
+  updateSettings();
+  dialog.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) leave(); });
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    updateSettings = null;
+    app.querySelector('[data-key=account]')?.focus({ preventScroll: true });
+  });
   document.body.append(dialog);
   dialog.showModal();
 }
 
 function render() {
+  updateSettings?.();
   const key = document.activeElement?.dataset?.key;
   const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
   app.classList.toggle('login', !state.api);

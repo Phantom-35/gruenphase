@@ -122,3 +122,7 @@ Reines JavaScript, HTML und CSS, ohne Framework und ohne Abhängigkeiten.
 
 Hast du etwas in `public/` geändert, führe vor dem Commit `npm run version` aus. Das zählt die
 Versionsnummer hoch, die unten in der App steht. Vergisst du es, schlägt ein Test fehl.
+
+## Lizenz
+
+[MIT](LICENSE). Du darfst den Code frei nutzen und ändern, solange der Lizenztext dabei bleibt.

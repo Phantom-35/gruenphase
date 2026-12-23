@@ -160,6 +160,7 @@ export function classify(pr) {
 
 export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
   let expiry = null;
+  let left = Infinity;
   async function graphql(query, variables) {
     let res;
     try {
@@ -177,6 +178,7 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
     if (res.status === 401) throw new AuthError('GitHub akzeptiert den Token nicht. Er ist falsch oder abgelaufen.');
     // Im Browser gibt GitHub diesen Header nicht frei, auf dem Server schon.
     expiry = res.headers.get('github-authentication-token-expiration') ?? expiry;
+    left = Number(res.headers.get('x-ratelimit-remaining') ?? left);
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.data) {
       if (res.status === 403 || res.status === 429 || body?.errors?.[0]?.type === 'RATE_LIMITED') {
@@ -209,6 +211,7 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
 
   return {
     expiry: () => expiry,
+    left: () => left, // so viele Abfragen erlaubt GitHub in dieser Stunde noch
 
     async login() {
       return (await graphql('query { viewer { login } }')).data.viewer.login;
@@ -231,6 +234,13 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
       } while (after);
       const prs = await details(ids);
       return { user, partial, prs: prs.filter((p) => p.state === 'OPEN') };
+    },
+
+    // Schneller Blick auf bekannte Pull Requests: Was gemergt oder geschlossen ist, fehlt danach.
+    async peek(ids) {
+      const all = await details(ids);
+      if (all.length < ids.length) throw new Error('GitHub hat nicht alles geliefert.');
+      return { prs: all.filter((p) => p.state === 'OPEN') };
     },
 
     async get(id) {

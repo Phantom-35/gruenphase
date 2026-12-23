@@ -111,19 +111,31 @@ const label = (pr) => `${pr.repoName} #${pr.number}: ${pr.title}`;
 const visible = () => (state.prs ?? []).filter((p) => !state.repo || p.repo === state.repo);
 const inGroup = (group, prs = visible()) => prs.filter((p) => classify(p).group === group);
 
-async function refresh() {
+// Was die Ansicht zeigt. Nur wenn sich daran etwas ändert, wird neu gezeichnet.
+const shown = () => JSON.stringify([state.user, state.prs, state.partial, state.error, state.repo, [...state.failed.keys()]]);
+let turn = 0;
+let lastFull = 0;
+
+// quick fragt nur die gezeigten Pull Requests ab: eine Abfrage statt zwei, und in einer halben Sekunde da.
+async function refresh({ quick = false } = {}) {
   if (state.loading || state.merging.size || state.batch || !state.api) return;
   clearTimeout(timer);
   const mine = session;
+  const my = ++turn;
+  const before = shown();
   state.loading = true;
-  if (state.prs) app.querySelector('[data-key=refresh]')?.classList.add('spin');
-  else render();
+  if (!state.prs) render();
+  else if (!quick) app.querySelector('[data-key=refresh]')?.classList.add('spin');
+  // Wurde inzwischen gemergt, ist die Antwort veraltet und brächte den Pull Request kurz zurück.
+  const stale = () => my !== turn || state.batch;
   try {
-    const { user, prs, partial } = await state.api.list();
-    if (mine !== session) return;
+    const answer = quick ? await state.api.peek(state.prs.map((p) => p.id)) : await state.api.list();
+    if (mine !== session || stale()) return;
+    const { prs } = answer;
+    if (!quick) lastFull = Date.now();
     const ids = (all) => all.map((p) => p.id).sort().join();
     const changed = state.prs && ids(state.prs) !== ids(prs);
-    Object.assign(state, { user, prs, partial, error: null, updated: new Date() });
+    Object.assign(state, answer, { error: null, updated: new Date() });
     if (changed && !state.acting.size && historyShown()) loadHistory();
     for (const [id, f] of state.failed) {
       const pr = prs.find((p) => p.id === id);
@@ -132,23 +144,35 @@ async function refresh() {
     updateBadge();
     if (state.repo && !prs.some((p) => p.repo === state.repo)) state.repo = null;
   } catch (err) {
-    if (mine !== session) return;
+    if (mine !== session || stale()) return;
     if (err instanceof AuthError) return logout(err.message);
-    state.error = err.message;
+    // Ein kurzer Aussetzer ist noch keine Meldung wert. Die nächste volle Abfrage zeigt, ob es klemmt.
+    if (quick) lastFull = 0;
+    else state.error = err.message;
   } finally {
-    if (mine === session) state.loading = false;
+    if (mine === session && my === turn) state.loading = false;
   }
-  render();
+  if (shown() !== before) render();
+  else {
+    app.querySelector('[data-key=refresh]')?.classList.remove('spin');
+    const sub = app.querySelector('.hero .sub');
+    if (sub) sub.textContent = sub.textContent.replace(/Stand \d\d:\d\d/, `Stand ${clock()}`);
+  }
   schedule();
 }
 
+const clock = () => state.updated.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+
+// Alle 5 Sekunden schnell, alle 15 voll. Das sind rund 1.000 der 5.000 Abfragen, die GitHub pro Stunde erlaubt.
+// Wird das Kontingent knapp, weil noch andere Programme es nutzen, geht es langsamer weiter.
 function schedule() {
   clearTimeout(timer);
   if (document.hidden || !state.api) return;
-  const running = inGroup('running', state.prs ?? []);
-  const settling = running.some((p) => p.rollup !== 'PENDING' && p.rollup !== 'EXPECTED');
-  timer = setTimeout(refresh, state.error ? 30000 : settling ? 6000 : running.length ? 15000 : 30000);
+  const slow = state.error || state.api.left?.() < 1500;
+  timer = setTimeout(() => refresh({ quick: !slow && Boolean(state.api?.peek && state.prs?.length) && Date.now() - lastFull < 14000 }),
+    slow ? 30000 : state.prs?.length ? 5000 : 10000);
 }
+
 
 async function merge(prs, options = {}) {
   if (state.merging.size || state.batch || !prs.length) return;
@@ -361,7 +385,7 @@ function hero() {
   const rest = prs.length - ready.length;
   let sub = null;
   if (state.updated && !state.batch) {
-    const time = state.updated.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    const time = clock();
     sub = ready.length && rest ? `${rest} weitere offen, Stand ${time}` : !ready.length && running && inGroup('problem').length ? `${running} noch in Prüfung, Stand ${time}` : `Stand ${time}`;
   }
   if (state.updated && !prs.length) {

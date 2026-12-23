@@ -9,7 +9,7 @@ async function call(method, token, body) {
     body: JSON.stringify(body),
   }).catch(() => { throw new Error('Der Server ist nicht erreichbar.'); });
   const answer = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(answer?.error ?? 'Der Server hat einen Fehler gemeldet.');
+  if (!res.ok) throw Object.assign(new Error(answer?.error ?? 'Der Server hat einen Fehler gemeldet.'), { status: res.status });
   return answer;
 }
 
@@ -23,12 +23,14 @@ export async function turnOn(token) {
     throw new Error('Mitteilungen sind blockiert. Erlaube sie in den Einstellungen deines Geräts unter Mitteilungen, Grünphase.');
   }
   const reg = await navigator.serviceWorker.ready;
-  const { key } = await (await fetch('/api/push/key')).json();
+  const { key } = await fetch('/api/push/key').then((res) => res.json()).catch(() => { throw new Error('Der Server ist nicht erreichbar.'); });
   const bytes = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
   try {
     return await call('POST', token, { subscription: sub.toJSON(), hello: true });
   } catch (err) {
+    // Vielleicht hat der Server den Token schon gespeichert, dann soll er ihn auch wieder löschen.
+    await call('DELETE', token, { subscription: sub.toJSON() }).catch(() => {});
     await sub.unsubscribe();
     throw err;
   }
@@ -39,11 +41,20 @@ export async function sync(token) {
   return (await isOn()) ? call('POST', token, { subscription: (await current()).toJSON() }) : null;
 }
 
+// Erst löscht der Server Gerät und Token, dann meldet sich das Gerät ab. Klappt das Löschen nicht,
+// bleiben die Mitteilungen an und man kann es noch einmal versuchen.
 export async function turnOff(token) {
   if (!supported()) return;
   const sub = await current();
   if (!sub) return;
-  const body = { subscription: sub.toJSON() };
+  try {
+    await call('DELETE', token, { subscription: sub.toJSON() });
+  } catch (err) {
+    // Mit einem ungültigen Token geht es nicht. Den löscht der Server bei der nächsten Prüfung selbst.
+    if (err.status !== 401) throw err;
+  }
   await sub.unsubscribe();
-  await call('DELETE', token, body);
 }
+
+// Nur dieses Gerät abmelden, ohne den Server. Der merkt es bei der nächsten Mitteilung und räumt dann auf.
+export const forget = async () => (await current())?.unsubscribe();

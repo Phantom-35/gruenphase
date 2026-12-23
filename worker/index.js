@@ -89,7 +89,11 @@ async function api(request, env, path) {
   ]);
   if (body.hello) {
     const [outcome] = await sendAll(env, login, [{ title: 'Mitteilungen sind an', body: 'Du hörst von Grünphase, sobald ein Pull Request grün ist oder dich braucht.', tag: 'hello' }], endpoint);
-    if (outcome !== 'ok') return json({ error: 'Der Push-Dienst hat die Testmitteilung nicht angenommen' }, 502);
+    if (outcome !== 'ok') {
+      // Die App schaltet die Mitteilungen dann wieder aus, also darf hier nichts liegen bleiben.
+      await removeDevice(env, login, endpoint);
+      return json({ error: 'Der Push-Dienst hat die Testmitteilung nicht angenommen' }, 502);
+    }
   }
   return json({ ok: true, expires });
 }

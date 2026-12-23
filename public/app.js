@@ -336,7 +336,22 @@ function logout(message = null) {
     navigator.clearAppBadge?.().catch(() => {});
   }
   Object.assign(state, { api: null, token: null, push: null, expires: null, prs: null, user: null, loginError: message, loading: false, batch: null, merging: new Set() });
+  // Offene Dialoge gehören zum alten Konto.
+  document.querySelectorAll('dialog').forEach((d) => d.close());
   render();
+}
+
+// Von Hand abmelden: Der Server soll den Token ebenfalls vergessen.
+async function signOut() {
+  const { token } = state;
+  logout();
+  if (!token) return;
+  try {
+    await push.turnOff(token);
+  } catch {
+    await push.forget().catch(() => {});
+    showResult('bad', 'problem', 'Auf dem Server nicht gelöscht', ['Du bist abgemeldet, aber der Server war nicht erreichbar und hat deinen Token noch. Lösch ihn am besten bei GitHub.']);
+  }
 }
 
 // ---------- Ansicht ----------
@@ -714,7 +729,10 @@ function login() {
   const submit = (e) => {
     e.preventDefault();
     const token = input.value.trim();
-    if (!/^[\w-]+$/.test(token)) return;
+    if (!/^[\w-]+$/.test(token)) {
+      state.loginError = 'Das ist kein GitHub-Token. Er beginnt meist mit ghp_ und hat keine Leerzeichen.';
+      return render();
+    }
     localStorage.setItem(TOKEN_KEY, token);
     connect(token);
   };
@@ -785,7 +803,7 @@ function settingsPage() {
         toggle({ 'data-key': 'claude', checked: claudeOn(), onchange: (e) => { e.target.checked ? localStorage.removeItem(CLAUDE_OFF_KEY) : localStorage.setItem(CLAUDE_OFF_KEY, '1'); render(); } },
           '„An Claude senden“ anzeigen', 'Der Knopf erscheint, wenn Claude ein Problem beheben könnte.')),
       h('section', { cls: 'end' },
-        h('button', { cls: 'merge quiet', onclick: async () => { dialog.close(); const { token } = state; logout(); if (token) await push.turnOff(token).catch(() => {}); } }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
+        h('button', { cls: 'merge quiet', onclick: signOut }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
         !state.demo && h('p', { cls: 'hint' }, 'Löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.')),
       versionLine()));
 
@@ -803,7 +821,7 @@ function settingsPage() {
   };
   updateSettings();
   dialog.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
-  dialog.addEventListener('click', (e) => { if (e.target === dialog) leave(); });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog && e.clientX < dialog.getBoundingClientRect().left) leave(); });
   dialog.addEventListener('close', () => {
     dialog.remove();
     updateSettings = null;
@@ -849,9 +867,11 @@ async function fingerprint() {
 }
 // Zurück im Vordergrund: Daten holen, und wenn es eine neue App-Version gibt, diese laden.
 async function wake() {
+  // Eine Anfrage von vor dem Einschlafen kann noch hängen. Darauf nicht warten, sondern frisch fragen.
+  if (state.prs && !state.batch) state.loading = false;
   refresh();
   const now = await fingerprint();
-  const busy = state.batch || state.pushBusy || !state.api || document.querySelector('dialog');
+  const busy = state.batch || state.acting.size || state.pushBusy || !state.api || document.querySelector('dialog');
   if (now && version && now !== version && !busy) location.reload();
   version ??= now;
 }
@@ -890,6 +910,14 @@ if (window.top !== window.self) {
   document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : wake()));
   window.addEventListener('pageshow', (e) => { if (e.persisted) wake(); });
   window.addEventListener('online', wake);
+  // Ab- oder umgemeldet in einem anderen Fenster gilt auch hier.
+  window.addEventListener('storage', (e) => {
+    if (e.key !== TOKEN_KEY && e.key !== null) return;
+    const now = localStorage.getItem(TOKEN_KEY);
+    if (state.demo && state.api) return;
+    if (!now && state.api) logout();
+    else if (now && now !== state.token) connect(now);
+  });
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
     navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'refresh') refresh(); if (e.data === 'token') renewDialog(); });

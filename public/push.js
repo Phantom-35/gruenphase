@@ -1,6 +1,10 @@
 // Mitteilungen auf diesem Gerät ein- und ausschalten.
 export const supported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-const current = async () => (await navigator.serviceWorker.ready).pushManager.getSubscription();
+// Konnte der Service Worker nicht starten, würde "ready" ewig warten.
+const ready = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => {
+  setTimeout(() => no(new Error('Mitteilungen starten auf diesem Gerät gerade nicht. Öffne die App neu.')), 8000);
+})]);
+const current = async () => (await ready()).pushManager.getSubscription();
 
 async function call(method, token, body) {
   const res = await fetch('/api/push', {
@@ -14,7 +18,7 @@ async function call(method, token, body) {
 }
 
 export async function isOn() {
-  return supported() && Notification.permission === 'granted' && Boolean(await current());
+  return supported() && Notification.permission === 'granted' && Boolean(await current().catch(() => null));
 }
 
 export async function turnOn(token) {
@@ -22,7 +26,7 @@ export async function turnOn(token) {
   if (await Notification.requestPermission() !== 'granted') {
     throw new Error('Mitteilungen sind blockiert. Erlaube sie in den Einstellungen deines Geräts unter Mitteilungen, Grünphase.');
   }
-  const reg = await navigator.serviceWorker.ready;
+  const reg = await ready();
   const { key } = await fetch('/api/push/key').then((res) => res.json()).catch(() => { throw new Error('Der Server ist nicht erreichbar.'); });
   const bytes = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });

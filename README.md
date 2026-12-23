@@ -15,7 +15,7 @@ Kein Build, keine Abhängigkeiten.
 Gemergt wird mit der Methode, die im Repo voreingestellt ist. Direkt vor jedem Merge
 wird der PR neu geprüft: gleicher Commit, Tests grün, kein Konflikt.
 
-Schließen und „Tests neu starten“ fragen vorher nach. Neu starten geht nur bei GitHub Actions.
+Schließen, „Tests neu starten“ und „Trotzdem mergen“ (solange Tests noch laufen) fragen vorher nach. Neu starten geht nur bei GitHub Actions.
 „An Claude senden“ öffnet claude.ai/code mit fertigem Auftrag, abgeschickt wird er erst dort von Hand.
 Im Konto lässt sich der Knopf ausblenden.
 

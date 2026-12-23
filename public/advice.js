@@ -1,9 +1,9 @@
 // Empfehlung pro Pull Request (feste Regeln, keine KI) und der Auftrag, mit dem Claude ihn repariert.
-import { classify } from './github.js';
+import { canForce, classify } from './github.js';
 
 const FOR_CLAUDE = new Set(['failed', 'conflict', 'behind', 'changes']);
 
-// Liefert { text, primary, others }. Aktionen: claude | rerun | close | github
+// Liefert { text, primary, others }. Aktionen: claude | rerun | force | close
 export function advise(pr, claudeOn = true) {
   const { group, cause } = classify(pr);
   const failed = pr.checks.filter((c) => c.state === 'failed');
@@ -14,6 +14,7 @@ export function advise(pr, claudeOn = true) {
   // Abgebrochene Tests sagen nichts über den Code, da lohnt sich zuerst ein zweiter Versuch.
   if (aborted && can.includes('rerun')) can.reverse();
   const [primary = null, ...others] = can;
+  if (canForce(pr)) others.push('force');
   others.push('close');
   return { text: advice(pr, group, cause, primary, aborted, can.includes('rerun')), primary, others };
 }

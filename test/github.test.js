@@ -88,3 +88,20 @@ test('Merge schickt den geprüften Commit mit', async () => {
   await api.merge(shown);
   assert.deepEqual(sent, { id: 'A', oid: 'abc', method: 'MERGE' });
 });
+
+test('Trotzdem mergen geht bei laufenden Tests, aber nie bei roten, Konflikt oder neuem Commit', async () => {
+  const running = { state: 'PENDING', contexts: { nodes: [run('SUCCESS'), run(null, 'IN_PROGRESS')] } };
+  const ok = fake(node({}, running));
+  await mergeOne(ok, shown, { force: true });
+  assert.deepEqual(ok.merged, ['A']);
+  for (const now of [
+    node({}, { state: 'FAILURE', contexts: { nodes: [run('FAILURE'), run(null, 'IN_PROGRESS')] } }),
+    node({}, { state: 'PENDING', contexts: { nodes: [run('FAILURE'), run(null, 'IN_PROGRESS')] } }),
+    node({ mergeable: 'CONFLICTING' }, running), node({ headRefOid: 'neu' }, running), node({ isDraft: true }, running),
+    node({ isCrossRepository: true }, running), node({ mergeable: 'UNKNOWN' }, running), node({}, null),
+  ]) {
+    const api = fake(now);
+    await assert.rejects(mergeOne(api, shown, { force: true, wait: 0, tries: 2 }));
+    assert.deepEqual(api.merged, []);
+  }
+});

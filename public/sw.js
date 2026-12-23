@@ -1,5 +1,5 @@
 // Hält nur die App selbst vor, nie Daten von GitHub. Netz zuerst, damit Updates sofort ankommen.
-const CACHE = 'gruenphase-8';
+const CACHE = 'gruenphase-9';
 const FILES = ['./', 'styles.css', 'app.js', 'github.js', 'advice.js', 'demo.js', 'push.js', 'expiry.js', 'version.js', 'splash.js', 'icons/logo.svg', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

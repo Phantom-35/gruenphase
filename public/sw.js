@@ -1,6 +1,6 @@
 // Hält nur die App selbst vor, nie Daten von GitHub. Netz zuerst, damit Updates sofort ankommen.
-const CACHE = 'gruenphase-2';
-const FILES = ['./', 'styles.css', 'app.js', 'github.js', 'demo.js', 'manifest.webmanifest', 'icons/icon-192.png'];
+const CACHE = 'gruenphase-3';
+const FILES = ['./', 'styles.css', 'app.js', 'github.js', 'demo.js', 'push.js', 'icons/logo.svg', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -11,7 +11,8 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
   e.respondWith(
     fetch(e.request, { cache: 'no-cache' }).then((res) => {
       if (res.ok) {
@@ -21,4 +22,22 @@ self.addEventListener('fetch', (e) => {
       return res;
     }).catch(async () => (await caches.match(e.request)) ?? Response.error()),
   );
+});
+
+self.addEventListener('push', (e) => {
+  let m = {};
+  try { m = e.data.json(); } catch { /* ohne Inhalt: allgemeiner Text */ }
+  const badge = typeof m.ready !== 'number' || !navigator.setAppBadge ? null
+    : (m.ready ? navigator.setAppBadge(m.ready) : navigator.clearAppBadge());
+  e.waitUntil(Promise.all([
+    self.registration.showNotification(m.title ?? 'Grünphase', {
+      body: m.body ?? 'Es gibt Neues bei deinen Pull Requests.', tag: m.tag, renotify: Boolean(m.tag), icon: 'icons/icon-192.png', badge: 'icons/badge.png', lang: 'de',
+    }),
+    Promise.resolve(badge).catch(() => {}),
+    self.clients.matchAll({ type: 'window' }).then((all) => all.forEach((c) => c.postMessage('refresh'))),
+  ]));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((all) => (all[0] ? all[0].focus() : self.clients.openWindow('./'))));
 });

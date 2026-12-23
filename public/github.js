@@ -142,6 +142,8 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, variables }),
         cache: 'no-store',
+        // Schläft das Handy mitten in einer Anfrage ein, darf sie danach nicht ewig hängen.
+        signal: AbortSignal.timeout(30000),
       });
     } catch {
       throw new Error('GitHub ist nicht erreichbar. Prüf deine Internetverbindung.');
@@ -171,6 +173,10 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
   }
 
   return {
+    async login() {
+      return (await graphql('query { viewer { login } }')).data.viewer.login;
+    },
+
     async list() {
       const ids = [];
       let after = null;

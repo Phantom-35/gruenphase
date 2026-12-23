@@ -5,22 +5,30 @@ Zeigt offene Pull Requests aus allen Repos und mergt die grünen mit einem Klick
     npm start    # http://localhost:48231
     npm test
 
-Online: https://phantom-35.github.io/gruenphase/ (jeder Push auf `main` testet und veröffentlicht)
+Läuft auf Cloudflare Workers und lässt sich auf iPhone, Android und PC als App installieren.
+Kein Build, keine Abhängigkeiten.
 
-Kein Build, keine Abhängigkeiten. Ausgeliefert wird nur der Ordner `public/`.
-
-- `public/github.js`: GitHub-Zugriff und die Regeln, wann gemergt werden darf
-- `public/app.js`: Oberfläche
-- `public/demo.js`: Beispieldaten
+- `public/`: die App. `github.js` enthält die Regeln, wann gemergt werden darf
+- `worker/`: Server für Mitteilungen. Sieht jede Minute nach und schickt Web Push
 
 Gemergt wird mit der Methode, die im Repo voreingestellt ist. Direkt vor jedem Merge
 wird der PR neu geprüft: gleicher Commit, Tests grün, kein Konflikt.
 
+## Veröffentlichen
+
+    npm run deploy
+
+Einmalig beim Einrichten: `account_id`, `database_id` und `ALLOWED_LOGIN` in `wrangler.jsonc`
+anpassen, dann `npx wrangler d1 migrations apply gruenphase --remote` und
+`node worker/keys.mjs | npx wrangler secret bulk`.
+
 ## Sicherheit
 
 - Pull Requests aus Forks lassen sich hier nicht mergen, nur auf GitHub öffnen.
-- Im Repo und auf der Website liegt kein Token. Jeder gibt seinen eigenen ein.
+- Im Repo liegt kein Token und kein Schlüssel.
 - Der Token ist ein klassischer GitHub-Token mit dem Recht `repo`. Er liegt im
   `localStorage` des Geräts und geht nur an `api.github.com`.
-- Alle Pages-Seiten unter `phantom-35.github.io` teilen sich diesen Speicher.
-  Dort deshalb keine Seiten mit fremden Skripten veröffentlichen.
+- Nur wer Mitteilungen einschaltet, speichert den Token auch auf dem Server: verschlüsselt
+  mit AES-GCM, der Schlüssel ist ein Worker-Secret. Der Server liest damit nur. Ohne
+  angemeldetes Gerät wird der Token gelöscht.
+- Der Server nimmt nur das GitHub-Konto aus `ALLOWED_LOGIN` an.

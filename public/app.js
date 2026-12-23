@@ -1,7 +1,9 @@
 import { AuthError, classify, createGitHub, mergeOne } from './github.js';
 import { createDemo } from './demo.js';
+import * as push from './push.js';
 
 const TOKEN_KEY = 'gruenphase.token';
+const LATER_KEY = 'gruenphase.push-spaeter';
 const TOKEN_URL = 'https://github.com/settings/tokens/new?scopes=repo&description=Gruenphase';
 const GROUPS = [
   ['ready', 'Bereit'],
@@ -17,6 +19,7 @@ const live = document.getElementById('live');
 const state = {
   api: null, demo: false, user: null, prs: null, partial: false, error: null, loginError: null,
   repo: null, open: new Set(), failed: new Map(), merging: new Set(), merged: [], batch: null, loading: false, updated: null,
+  token: null, push: null, pushBusy: false, pushError: null,
 };
 let timer = 0;
 let session = 0;
@@ -88,6 +91,7 @@ async function refresh() {
       const pr = prs.find((p) => p.id === id);
       if (!pr || pr.headOid !== f.oid) state.failed.delete(id);
     }
+    updateBadge();
     if (state.repo && !prs.some((p) => p.repo === state.repo)) state.repo = null;
   } catch (err) {
     if (mine !== session) return;
@@ -105,7 +109,7 @@ function schedule() {
   if (document.hidden || !state.api) return;
   const running = inGroup('running', state.prs ?? []);
   const settling = running.some((p) => p.rollup !== 'PENDING' && p.rollup !== 'EXPECTED');
-  timer = setTimeout(refresh, state.error ? 60000 : settling ? 6000 : running.length ? 20000 : 60000);
+  timer = setTimeout(refresh, state.error ? 30000 : settling ? 6000 : running.length ? 15000 : 30000);
 }
 
 async function merge(prs, allowUntested = false) {
@@ -144,10 +148,40 @@ async function merge(prs, allowUntested = false) {
   refresh();
 }
 
+// Zahl am App-Symbol: so viele sind bereit zum Mergen.
+function updateBadge() {
+  if (state.demo || !navigator.setAppBadge) return;
+  const n = inGroup('ready', state.prs ?? []).length;
+  (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+}
+
+async function setPush(on) {
+  if (state.pushBusy) return;
+  state.pushBusy = true;
+  state.pushError = null;
+  render();
+  try {
+    await (on ? push.turnOn(state.token) : push.turnOff(state.token));
+  } catch (err) {
+    state.pushError = err.message;
+  }
+  state.push = await push.isOn();
+  state.pushBusy = false;
+  render();
+}
+
+function connect(token) {
+  start(createGitHub(token));
+  state.token = token;
+  const mine = session;
+  push.isOn().then((on) => { if (mine === session) { state.push = on; render(); } }).catch(() => {});
+  push.sync(token).catch(() => {});
+}
+
 function start(api, demo = false) {
   session++;
   Object.assign(state, {
-    api, demo, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
+    api, demo, token: null, push: null, pushError: null, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
     open: new Set(), failed: new Map(), merging: new Set(), merged: [],
   });
   refresh();
@@ -155,8 +189,11 @@ function start(api, demo = false) {
 function logout(message = null) {
   session++;
   clearTimeout(timer);
-  if (!state.demo) localStorage.removeItem(TOKEN_KEY);
-  Object.assign(state, { api: null, prs: null, user: null, loginError: message, loading: false, batch: null, merging: new Set() });
+  if (!state.demo) {
+    localStorage.removeItem(TOKEN_KEY);
+    navigator.clearAppBadge?.().catch(() => {});
+  }
+  Object.assign(state, { api: null, token: null, push: null, prs: null, user: null, loginError: message, loading: false, batch: null, merging: new Set() });
   render();
 }
 
@@ -187,6 +224,8 @@ function headline(ready, running, problem, total) {
   return total ? 'Nichts bereit zum Mergen' : 'Nichts offen';
 }
 
+const brand = () => h('span', { cls: 'name' }, h('img', { src: 'icons/logo.svg', alt: '', width: 30, height: 30 }), 'Grünphase');
+
 function hero() {
   const prs = visible();
   const ready = inGroup('ready');
@@ -206,7 +245,7 @@ function hero() {
   const go = ready.length > 0 || state.batch;
   return h('header', { cls: `hero${go ? ' go' : ''}` },
     h('div', { cls: 'bar' },
-      h('span', { cls: 'name' }, 'Grünphase'),
+      brand(),
       h('button', { cls: `icon-btn${state.loading ? ' spin' : ''}`, 'data-key': 'refresh', 'aria-label': 'Aktualisieren', onclick: refresh }, icon('refresh')),
       h('button', { cls: 'icon-btn', 'data-key': 'account', 'aria-label': 'Konto', onclick: accountDialog },
         state.user?.avatar ? h('img', { src: state.user.avatar, alt: '' }) : icon('user'))),
@@ -247,6 +286,19 @@ function row(pr) {
       h('a', { href: pr.url, target: '_blank', rel: 'noopener' }, 'Auf GitHub öffnen')));
 }
 
+const PUSH_INFO = 'Für Mitteilungen liegt dein Token verschlüsselt auf deinem Cloudflare-Server, der jede Minute nachsieht. Beim Ausschalten wird er dort gelöscht.';
+
+function pushCard() {
+  if (state.demo || !push.supported() || state.push !== false || Notification.permission === 'denied' || localStorage.getItem(LATER_KEY)) return null;
+  return h('section', { cls: 'push-card' },
+    h('h2', {}, 'Mitteilung, sobald etwas grün ist'),
+    h('p', {}, PUSH_INFO),
+    state.pushError && h('p', { cls: 'err', role: 'alert' }, state.pushError),
+    h('div', { cls: 'actions' },
+      h('button', { cls: 'merge', 'data-key': 'push-on', disabled: state.pushBusy, onclick: () => setPush(true) }, state.pushBusy ? 'Wird eingeschaltet …' : 'Einschalten'),
+      h('button', { cls: 'merge quiet', onclick: () => { localStorage.setItem(LATER_KEY, '1'); render(); } }, 'Nicht jetzt')));
+}
+
 function list() {
   const repos = [...new Map((state.prs ?? []).map((p) => [p.repo, p.repoName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const pill = (repo, name) => h('button', {
@@ -254,6 +306,7 @@ function list() {
     onclick: () => { state.repo = repo; render(); },
   }, name);
   return h('main', { cls: 'sheet' },
+    pushCard(),
     repos.length > 1 && h('div', { cls: 'pills', role: 'group', 'aria-label': 'Nach Repository filtern' },
       pill(null, 'Alle Repos'), repos.map(([id, name]) => pill(id, name))),
     state.error && h('p', { cls: 'note bad' }, state.error),
@@ -293,13 +346,13 @@ function login() {
     const token = input.value.trim();
     if (!/^[\w-]+$/.test(token)) return;
     localStorage.setItem(TOKEN_KEY, token);
-    start(createGitHub(token));
+    connect(token);
   };
   const lanes = [0, 1, 2].map((i) => svg('g', { class: 'ready' },
     svg('path', { class: 'lane', d: `M${10 + i * 52} 14c36 0 30 78 70 78` }), svg('circle', { cx: 10 + i * 52, cy: 14, r: 8 })));
   return [
     h('header', { cls: 'hero go' },
-      h('div', { cls: 'bar' }, h('span', { cls: 'name' }, 'Grünphase')),
+      h('div', { cls: 'bar' }, brand()),
       h('div', { cls: 'lead' }, h('div', { cls: 'words' }, h('h1', {}, 'Alle grünen Pull Requests auf einmal mergen')),
         svg('svg', { viewBox: '0 0 340 104', class: 'graph', 'aria-hidden': 'true' }, svg('path', { class: 'trunk', d: 'M2 92H338' }), ...lanes))),
     h('main', { cls: 'sheet' },
@@ -321,11 +374,15 @@ function login() {
 
 function accountDialog() {
   const dialog = h('dialog', { 'aria-labelledby': 'dlg' });
-  dialog.append(
+  dialog.append(...[
     h('h2', { id: 'dlg' }, state.user?.login ?? 'Konto'),
     h('p', {}, state.demo ? 'Du siehst Beispieldaten. Hier wird nichts wirklich gemergt.' : 'Abmelden löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.'),
-    h('button', { cls: 'big', onclick: () => dialog.close() }, 'Schließen'),
-    h('button', { cls: 'big dark', onclick: () => { dialog.close(); logout(); } }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'));
+    !state.demo && h('p', {}, state.push ? 'Mitteilungen sind auf diesem Gerät an.' : push.supported() ? PUSH_INFO : 'Mitteilungen gehen nur in der installierten App. Auf dem iPhone brauchst du iOS 16.4 oder neuer.'),
+    !state.demo && push.supported() && h('button', { cls: 'big', onclick: () => { dialog.close(); setPush(!state.push).then(() => { if (state.pushError) accountDialog(); }); } }, state.push ? 'Mitteilungen ausschalten' : 'Mitteilungen einschalten'),
+    state.pushError && h('p', { cls: 'err', role: 'alert' }, state.pushError),
+    h('button', { cls: 'big dark', onclick: () => dialog.close() }, 'Schließen'),
+    h('button', { cls: 'big dark', onclick: async () => { dialog.close(); const { token } = state; logout(); if (token) await push.turnOff(token).catch(() => {}); } }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
+  ].filter(Boolean));
   dialog.addEventListener('close', () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
@@ -342,13 +399,69 @@ function render() {
   if (key) app.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 
+// ---------- Aktuell bleiben, auch als installierte App ohne Neuladen-Knopf ----------
+let version = null;
+async function fingerprint() {
+  const files = ['./', 'app.js', 'github.js', 'push.js', 'styles.css'];
+  try {
+    const tags = await Promise.all(files.map(async (f) => {
+      const res = await fetch(f, { method: 'HEAD', cache: 'no-store' });
+      return res.ok ? res.headers.get('etag') : null;
+    }));
+    return tags.every(Boolean) ? tags.join() : null;
+  } catch {
+    return null;
+  }
+}
+// Zurück im Vordergrund: Daten holen, und wenn es eine neue App-Version gibt, diese laden.
+async function wake() {
+  refresh();
+  const now = await fingerprint();
+  const busy = state.batch || state.pushBusy || !state.api || document.querySelector('dialog');
+  if (now && version && now !== version && !busy) location.reload();
+  version ??= now;
+}
+
+function pullToRefresh() {
+  const hint = h('div', { cls: 'pull', 'aria-hidden': 'true' }, icon('refresh'));
+  document.body.append(hint);
+  let from = null;
+  let far = 0;
+  const show = (px) => { hint.style.transform = `translate(-50%, ${px}px) rotate(${px * 3}deg)`; hint.style.opacity = Math.min(px / 60, 1); };
+  addEventListener('touchstart', (e) => {
+    from = scrollY <= 0 && state.api && e.touches.length === 1 && !document.querySelector('dialog') ? e.touches[0].clientY : null;
+    far = 0;
+    hint.classList.remove('back');
+  }, { passive: true });
+  addEventListener('touchmove', (e) => {
+    if (from === null) return;
+    far = scrollY > 0 ? 0 : Math.max(0, Math.min((e.touches[0].clientY - from) * 0.5, 90));
+    show(far);
+  }, { passive: true });
+  const end = () => {
+    if (from !== null && far > 60) refresh();
+    from = null;
+    hint.classList.add('back');
+    show(0);
+  };
+  addEventListener('touchend', end);
+  addEventListener('touchcancel', () => { far = 0; end(); });
+}
+
 // In fremde Seiten eingebettet könnte jemand Klicks auf "Mergen" erschleichen. Dann startet die App gar nicht.
 if (window.top !== window.self) {
   app.textContent = 'Grünphase läuft nicht in eingebetteten Seiten.';
 } else {
-  document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : refresh()));
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : wake()));
+  window.addEventListener('pageshow', (e) => { if (e.persisted) wake(); });
+  window.addEventListener('online', wake);
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'refresh') refresh(); });
+  }
+  pullToRefresh();
+  fingerprint().then((f) => { version = f; });
   const saved = localStorage.getItem(TOKEN_KEY);
-  if (saved) start(createGitHub(saved));
+  if (saved) connect(saved);
   else render();
 }

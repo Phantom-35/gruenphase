@@ -19,7 +19,7 @@
 }
 * { box-sizing: border-box; }
 html { background: var(--ground); -webkit-text-size-adjust: 100%; }
-body { margin: 0; color: var(--ink); font-size: 16px; line-height: 1.4; -webkit-tap-highlight-color: transparent; }
+body { overscroll-behavior-y: contain; margin: 0; color: var(--ink); font-size: 16px; line-height: 1.4; -webkit-tap-highlight-color: transparent; }
 h1, h2, h3, p, ul { margin: 0; padding: 0; }
 ul { list-style: none; }
 a { color: var(--link); text-underline-offset: 3px; }
@@ -34,7 +34,8 @@ svg { display: block; }
 .hero { background: var(--ground); transition: background-color .4s; padding: env(safe-area-inset-top) var(--pad) 44px; }
 .hero.go, .login .hero { background: var(--brand); }
 .bar { display: flex; align-items: center; gap: 8px; height: 64px; }
-.bar .name { font-weight: 650; margin-right: auto; }
+.bar .name { font-weight: 650; margin-right: auto; display: flex; align-items: center; gap: 10px; }
+.bar .name img { border-radius: 8px; }
 .icon-btn { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: rgb(255 255 255 / .13); }
 .icon-btn:hover { background: rgb(255 255 255 / .22); }
 .icon-btn img { width: 32px; height: 32px; border-radius: 50%; }
@@ -111,6 +112,14 @@ a.main { color: inherit; text-decoration: none; display: block; }
 .loading div:nth-child(3) { animation-delay: .3s; }
 @keyframes pulse { 50% { opacity: .45; } }
 
+.pull { position: fixed; z-index: 3; top: calc(env(safe-area-inset-top) - 44px); left: 50%; width: 40px; height: 40px; border-radius: 50%; background: var(--raised); display: grid; place-items: center; opacity: 0; transform: translate(-50%, 0); pointer-events: none; }
+.pull.back { transition: transform .25s, opacity .25s; }
+.push-card { margin: 0 var(--pad) 18px; padding: 18px; border-radius: 18px; background: #161b22; }
+.push-card h2 { font-size: 1.0625rem; margin-bottom: 4px; }
+.push-card p { color: var(--muted); font-size: .9375rem; }
+.push-card .err { color: var(--red); margin-top: 8px; }
+.push-card .actions { display: flex; gap: 10px; margin-top: 14px; }
+
 /* Handy: der Merge-Knopf liegt fest unten in Daumenreichweite */
 @media (max-width: 899px) {
   .dock { position: fixed; z-index: 2; left: 0; right: 0; bottom: 0; padding: 12px var(--pad) calc(12px + env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); }
@@ -134,7 +143,8 @@ dialog { border: 0; padding: 24px; background: var(--raised); color: var(--ink);
 dialog::backdrop { background: rgb(0 0 0 / .7); }
 dialog h2 { font-size: 1.25rem; margin-bottom: 8px; }
 dialog p { color: #c9d1d9; margin-bottom: 18px; }
-dialog .big + .big { margin-top: 10px; }
+dialog .big + .big, dialog .err + .big { margin-top: 10px; }
+dialog p.err { color: var(--red); margin: 12px 0; }
 .big.dark { background: #3a434d; color: #fff; }
 .big.dark:hover:not(:disabled) { background: #48525d; }
 

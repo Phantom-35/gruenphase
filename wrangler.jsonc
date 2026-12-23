@@ -1,0 +1,18 @@
+{
+  "$schema": "https://unpkg.com/wrangler@4.177.0/config-schema.json",
+  "name": "gruenphase",
+  // Fest auf ein Konto gesetzt, damit nie versehentlich ein anderes getroffen wird.
+  "account_id": "d64028142f7adc1de3c519ea86b23ebe",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "public", "run_worker_first": ["/api/*"] },
+  "triggers": { "crons": ["* * * * *"] },
+  "vars": { "ALLOWED_LOGIN": "Phantom-35" },
+  "secrets": { "required": ["VAPID_KEY", "TOKEN_KEY"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "gruenphase", "database_id": "d975a81b-f19a-4a26-99ca-98aa35ef7d4e", "migrations_dir": "worker/migrations" }
+  ],
+  "observability": { "enabled": true, "traces": { "enabled": true } }
+}

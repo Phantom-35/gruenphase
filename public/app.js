@@ -1,0 +1,305 @@
+import { AuthError, classify, createGitHub, mergeOne } from './github.js';
+import { createDemo } from './demo.js';
+
+const TOKEN_KEY = 'gruenphase.token';
+const TOKEN_URL = 'https://github.com/settings/tokens/new?scopes=repo&description=Gruenphase';
+const GROUPS = [
+  ['ready', 'Bereit'],
+  ['running', 'Tests laufen'],
+  ['problem', 'Braucht dich'],
+  ['untested', 'Ohne Tests'],
+  ['draft', 'Entwürfe'],
+];
+
+const app = document.getElementById('app');
+const live = document.getElementById('live');
+const state = {
+  api: null, demo: false, user: null, prs: null, partial: false, error: null, loginError: null,
+  repo: null, open: new Set(), failed: new Map(), merging: new Set(), batch: null, loading: false, updated: null,
+};
+let timer = 0;
+let session = 0;
+
+// ---------- DOM-Helfer. Texte von GitHub landen immer als Text im DOM, nie als HTML. ----------
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k === 'cls' ? 'class' : k, v === true ? '' : v);
+  }
+  el.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false));
+  return el;
+}
+function svg(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  el.append(...kids);
+  return el;
+}
+const SHAPES = {
+  ready: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M7.5 12.3l3 3 6-6.4',
+  running: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 6.5V12l3.5 2.2',
+  problem: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8.7 8.7l6.6 6.6M15.3 8.7l-6.6 6.6',
+  untested: 'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M8 12h8',
+  draft: 'M4 20l1-4.5L16.5 4 20 7.5 8.5 19 4 20',
+  refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 4.5V11h-6.5',
+  user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4.5 20.5c1-4 4-6 7.5-6s6.5 2 7.5 6',
+  eye: 'M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+};
+SHAPES.ok = SHAPES.ready; SHAPES.failed = SHAPES.problem; SHAPES.skipped = SHAPES.untested;
+const icon = (name) => svg('svg', {
+  viewBox: '0 0 24 24', width: 22, height: 22, fill: 'none', stroke: 'currentColor',
+  'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+}, svg('path', { d: SHAPES[name] }));
+
+const plural = (n) => `${n} ${n === 1 ? 'Pull Request' : 'Pull Requests'}`;
+const say = (text) => { live.textContent = text; };
+
+// ---------- Daten ----------
+const visible = () => (state.prs ?? []).filter((p) => !state.repo || p.repo === state.repo);
+const inGroup = (group, prs = visible()) => prs.filter((p) => classify(p).group === group);
+
+async function refresh() {
+  if (state.loading || state.merging.size || state.batch || !state.api) return;
+  clearTimeout(timer);
+  const mine = session;
+  state.loading = true;
+  if (state.prs) app.querySelector('[data-key=refresh]')?.classList.add('spin');
+  else render();
+  try {
+    const { user, prs, partial } = await state.api.list();
+    if (mine !== session) return;
+    Object.assign(state, { user, prs, partial, error: null, updated: new Date() });
+    for (const [id, f] of state.failed) {
+      const pr = prs.find((p) => p.id === id);
+      if (!pr || pr.headOid !== f.oid) state.failed.delete(id);
+    }
+    if (state.repo && !prs.some((p) => p.repo === state.repo)) state.repo = null;
+  } catch (err) {
+    if (mine !== session) return;
+    if (err instanceof AuthError) return logout(err.message);
+    state.error = err.message;
+  } finally {
+    if (mine === session) state.loading = false;
+  }
+  render();
+  schedule();
+}
+
+function schedule() {
+  clearTimeout(timer);
+  if (document.hidden || !state.api) return;
+  const running = inGroup('running', state.prs ?? []);
+  const settling = running.some((p) => p.rollup !== 'PENDING' && p.rollup !== 'EXPECTED');
+  timer = setTimeout(refresh, state.error ? 60000 : settling ? 6000 : running.length ? 20000 : 60000);
+}
+
+async function merge(prs, allowUntested = false) {
+  if (state.merging.size || state.batch || !prs.length) return;
+  const mine = session;
+  const { api } = state;
+  let done = 0;
+  let stop = null;
+  state.batch = { index: 0, total: prs.length };
+  for (const pr of prs) {
+    state.batch.index++;
+    state.merging = new Set([pr.id]);
+    state.failed.delete(pr.id);
+    render();
+    try {
+      await mergeOne(api, pr, { allowUntested });
+      done++;
+      if (mine === session) state.prs = state.prs.filter((p) => p.id !== pr.id);
+    } catch (err) {
+      if (err instanceof AuthError) stop = err;
+      else state.failed.set(pr.id, { text: err.message, oid: pr.headOid });
+    }
+    if (mine !== session) return;
+    if (stop) break;
+  }
+  state.merging = new Set();
+  state.batch = null;
+  if (stop) return logout(stop.message);
+  const left = prs.length - done;
+  say(`${done} gemergt${left ? `, ${left} nicht gemergt` : ''}.`);
+  render();
+  state.loading = false;
+  refresh();
+}
+
+function start(api, demo = false) {
+  session++;
+  Object.assign(state, {
+    api, demo, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
+    open: new Set(), failed: new Map(), merging: new Set(),
+  });
+  refresh();
+}
+function logout(message = null) {
+  session++;
+  clearTimeout(timer);
+  if (!state.demo) localStorage.removeItem(TOKEN_KEY);
+  Object.assign(state, { api: null, prs: null, user: null, loginError: message, loading: false, batch: null, merging: new Set() });
+  render();
+}
+
+// ---------- Ansicht ----------
+// Jeder PR ist ein Branch: grüne erreichen main, laufende sind gestrichelt, blockierte enden vorher.
+function graph(prs) {
+  const lanes = prs.slice(0, 6);
+  const g = svg('svg', { viewBox: '0 0 340 104', class: 'graph', 'aria-hidden': 'true' });
+  g.append(svg('path', { class: 'trunk', d: 'M2 92H338' }));
+  const step = lanes.length > 1 ? Math.min(52, 250 / (lanes.length - 1)) : 0;
+  lanes.forEach((pr, i) => {
+    const x = 10 + i * step;
+    const { group } = classify(pr);
+    const reaches = group === 'ready' || group === 'running';
+    const d = reaches ? `M${x} 14c36 0 30 78 70 78` : `M${x} 14c14 0 21 12 26 28`;
+    g.append(svg('g', { class: `${group}${state.merging.has(pr.id) ? ' merging' : ''}` },
+      svg('path', { class: 'lane', d }), svg('circle', { cx: x, cy: 14, r: 8 })));
+  });
+  return g;
+}
+
+function headline(ready, running, problem, total) {
+  if (state.prs === null) return state.error ? 'Keine Verbindung' : 'Pull Requests werden geladen';
+  if (state.batch) return state.batch.total > 1 ? `Merge ${state.batch.index} von ${state.batch.total}` : 'Wird gemergt';
+  if (ready) return `${plural(ready)} ${ready === 1 ? 'kann' : 'können'} rein`;
+  if (running) return `${plural(running)} noch in Prüfung`;
+  if (problem) return `${plural(problem)} ${problem === 1 ? 'braucht' : 'brauchen'} dich`;
+  return total ? 'Nichts bereit zum Mergen' : 'Alles gemergt';
+}
+
+function hero() {
+  const prs = visible();
+  const ready = inGroup('ready');
+  const running = inGroup('running').length;
+  const order = GROUPS.map(([k]) => k);
+  const sorted = [...prs].sort((a, b) => order.indexOf(classify(a).group) - order.indexOf(classify(b).group));
+  const rest = prs.length - ready.length;
+  let sub = null;
+  if (state.updated && !state.batch) {
+    const time = state.updated.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+    sub = ready.length && rest ? `${rest} weitere offen, Stand ${time}` : `Stand ${time}`;
+  }
+  const go = ready.length > 0 || state.batch;
+  return h('header', { cls: `hero${go ? ' go' : ''}` },
+    h('div', { cls: 'bar' },
+      h('span', { cls: 'name' }, 'Grünphase'),
+      h('button', { cls: `icon-btn${state.loading ? ' spin' : ''}`, 'data-key': 'refresh', 'aria-label': 'Aktualisieren', onclick: refresh }, icon('refresh')),
+      h('button', { cls: 'icon-btn', 'data-key': 'account', 'aria-label': 'Konto', onclick: accountDialog },
+        state.user?.avatar ? h('img', { src: state.user.avatar, alt: '' }) : icon('user'))),
+    h('h1', {}, headline(ready.length, running, inGroup('problem').length, prs.length)),
+    sub && h('p', { cls: 'sub' }, sub),
+    prs.length > 0 && graph(sorted),
+    go && h('button', { cls: 'big', 'data-key': 'all', disabled: Boolean(state.batch), onclick: () => merge(ready) },
+      state.batch ? 'Wird gemergt …' : ready.length === 1 ? 'Den grünen mergen' : `Alle ${ready.length} grünen mergen`));
+}
+
+function row(pr) {
+  const { group, text } = classify(pr);
+  const open = state.open.has(pr.id);
+  const busy = state.merging.has(pr.id);
+  const fail = state.failed.get(pr.id);
+  const toggle = () => { open ? state.open.delete(pr.id) : state.open.add(pr.id); render(); };
+  const canMerge = group === 'ready' || group === 'untested';
+  return h('li', { cls: 'row' },
+    h('span', { cls: `status ${group}` }, icon(group)),
+    h('button', { cls: 'main', 'data-key': `row-${pr.id}`, 'aria-expanded': String(open), onclick: toggle },
+      h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
+      h('span', { cls: 'title' }, pr.title),
+      h('span', { cls: 'why' }, text)),
+    canMerge ? h('button', {
+      cls: `merge${group === 'untested' ? ' quiet' : ''}`, 'data-key': `merge-${pr.id}`, disabled: Boolean(state.batch),
+      'aria-label': `${pr.repoName} #${pr.number} mergen`, onclick: () => merge([pr], group === 'untested'),
+    }, busy ? 'Läuft …' : 'Mergen') : h('span'),
+    fail && h('p', { cls: 'fail' }, fail.text),
+    open && h('div', { cls: 'more' },
+      h('p', { cls: 'facts' }, `${pr.branch} nach ${pr.base}`),
+      h('p', { cls: 'facts' }, `${pr.files} ${pr.files === 1 ? 'Datei' : 'Dateien'}, +${pr.additions} −${pr.deletions}`),
+      pr.checks.length > 0 && h('ul', {}, pr.checks.map((c) => h('li', {},
+        h('span', { cls: c.state }, icon(c.state)),
+        /^https:\/\//.test(c.url ?? '') ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.name) : c.name))),
+      h('a', { href: pr.url, target: '_blank', rel: 'noopener' }, 'Auf GitHub öffnen')));
+}
+
+function list() {
+  const repos = [...new Map((state.prs ?? []).map((p) => [p.repo, p.repoName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const pill = (repo, name) => h('button', {
+    'data-key': `pill-${repo}`, 'aria-pressed': String(state.repo === repo), disabled: Boolean(state.batch),
+    onclick: () => { state.repo = repo; render(); },
+  }, name);
+  return h('main', { cls: 'sheet' },
+    repos.length > 1 && h('div', { cls: 'pills', role: 'group', 'aria-label': 'Nach Repository filtern' },
+      pill(null, 'Alle Repos'), repos.map(([id, name]) => pill(id, name))),
+    state.error && h('p', { cls: 'note bad' }, state.error),
+    state.partial && h('p', { cls: 'note' }, 'Einige Repos konnte GitHub mit diesem Token nicht liefern. Die Liste ist vielleicht unvollständig.'),
+    GROUPS.map(([key, name]) => {
+      const prs = inGroup(key);
+      return prs.length > 0 && h('section', { cls: 'group' },
+        h('h2', {}, name, h('span', {}, ` ${prs.length}`)), h('ul', {}, prs.map(row)));
+    }),
+    state.prs?.length === 0 && h('p', { cls: 'empty' }, 'Gerade ist kein Pull Request offen. Neue erscheinen hier von selbst, solange die App offen ist.'));
+}
+
+function login() {
+  const input = h('input', { id: 'token', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'ghp_…', required: true });
+  const submit = (e) => {
+    e.preventDefault();
+    const token = input.value.trim();
+    if (!/^[\w-]+$/.test(token)) return;
+    localStorage.setItem(TOKEN_KEY, token);
+    start(createGitHub(token));
+  };
+  const lanes = [0, 1, 2].map((i) => svg('g', { class: 'ready' },
+    svg('path', { class: 'lane', d: `M${10 + i * 52} 14c36 0 30 78 70 78` }), svg('circle', { cx: 10 + i * 52, cy: 14, r: 8 })));
+  return [
+    h('header', { cls: 'hero go' },
+      h('div', { cls: 'bar' }, h('span', { cls: 'name' }, 'Grünphase')),
+      h('h1', {}, 'Alle grünen Pull Requests auf einmal mergen'),
+      svg('svg', { viewBox: '0 0 340 104', class: 'graph', 'aria-hidden': 'true' }, svg('path', { class: 'trunk', d: 'M2 92H338' }), ...lanes)),
+    h('main', { cls: 'sheet' },
+      h('ol', { cls: 'steps' },
+        h('li', {}, h('a', { href: TOKEN_URL, target: '_blank', rel: 'noopener' }, 'Token bei GitHub erstellen'), '. Das Recht „repo“ ist schon angehakt.'),
+        h('li', {}, 'Ablaufdatum wählen und den Token kopieren.'),
+        h('li', {}, 'Hier einfügen.')),
+      h('form', { onsubmit: submit },
+        h('label', { for: 'token' }, 'GitHub-Token'),
+        h('div', { cls: 'field' }, input,
+          h('button', { type: 'button', 'aria-label': 'Token anzeigen oder verbergen', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } }, icon('eye'))),
+        state.loginError && h('p', { cls: 'err', role: 'alert' }, state.loginError),
+        h('button', { cls: 'big blue', type: 'submit' }, 'Verbinden'),
+        h('p', { cls: 'hint' }, 'Der Token bleibt auf diesem Gerät und geht nur an GitHub. Er kann in deinen Repos schreiben, gib ihn also niemandem.')),
+      h('button', { cls: 'text-btn', onclick: () => start(createDemo(), true) }, 'Mit Beispieldaten ausprobieren')),
+  ];
+}
+
+function accountDialog() {
+  const dialog = h('dialog', { 'aria-labelledby': 'dlg' });
+  dialog.append(
+    h('h2', { id: 'dlg' }, state.user?.login ?? 'Konto'),
+    h('p', {}, state.demo ? 'Du siehst Beispieldaten. Hier wird nichts wirklich gemergt.' : 'Abmelden löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.'),
+    h('button', { cls: 'big', onclick: () => dialog.close() }, 'Schließen'),
+    h('button', { cls: 'big dark', onclick: () => { dialog.close(); logout(); } }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'));
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function render() {
+  const key = document.activeElement?.dataset?.key;
+  const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
+  app.className = state.api ? '' : 'login';
+  app.replaceChildren(...(state.api ? [hero(), list()] : login()));
+  const pills = document.querySelector('.pills');
+  if (pills) pills.scrollLeft = scroll;
+  if (key) app.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+}
+
+document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : refresh()));
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+const saved = localStorage.getItem(TOKEN_KEY);
+if (saved) start(createGitHub(saved));
+else render();

@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classify, createGitHub, mergeOne, toPullRequest } from '../public/github.js';
+
+const run = (conclusion, status = 'COMPLETED') => ({ __typename: 'CheckRun', name: 'ci', status, conclusion });
+function node(over = {}, rollup = { state: 'SUCCESS', contexts: { nodes: [run('SUCCESS')] } }) {
+  return {
+    id: 'A', number: 1, title: 't', state: 'OPEN', isDraft: false, headRefOid: 'abc', baseRefName: 'main',
+    mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null,
+    repository: { name: 'r', nameWithOwner: 'o/r', viewerDefaultMergeMethod: 'MERGE' },
+    commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] }, ...over,
+  };
+}
+const group = (...a) => classify(toPullRequest(node(...a))).group;
+
+test('Einordnung', () => {
+  assert.equal(group(), 'ready');
+  assert.equal(group({}, null), 'untested');
+  assert.equal(group({ isDraft: true }), 'draft');
+  assert.equal(group({ mergeable: 'CONFLICTING' }), 'problem');
+  assert.equal(group({ mergeable: 'UNKNOWN' }), 'running');
+  assert.equal(group({ mergeStateStatus: 'BLOCKED' }), 'problem');
+  assert.equal(group({ mergeStateStatus: 'BEHIND' }), 'problem');
+  assert.equal(group({}, { state: 'PENDING', contexts: { nodes: [run(null, 'IN_PROGRESS')] } }), 'running');
+  assert.equal(group({}, { state: 'FAILURE', contexts: { nodes: [run('FAILURE')] } }), 'problem');
+  assert.equal(group({}, { state: 'WASNEUES', contexts: { nodes: [] } }), 'problem');
+});
+
+test('Nicht lesbarer Teststatus gilt nie als "keine Tests"', async () => {
+  const body = { data: { nodes: [node({}, null)] }, errors: [{ message: 'nope', path: ['nodes', 0, 'commits'] }] };
+  const api = createGitHub('x', async () => new Response(JSON.stringify(body)));
+  assert.equal(classify(await api.get('A')).group, 'problem');
+});
+
+function fake(...states) {
+  const merged = [];
+  return { merged, get: async () => toPullRequest(states.length > 1 ? states.shift() : states[0]), merge: async (p) => merged.push(p.id) };
+}
+const shown = toPullRequest(node());
+
+test('Grün wird gemergt, auch wenn GitHub erst noch rechnet', async () => {
+  const api = fake(node({ mergeable: 'UNKNOWN' }), node());
+  await mergeOne(api, shown, { wait: 0 });
+  assert.deepEqual(api.merged, ['A']);
+});
+
+test('Was sich seit der Anzeige geändert hat, wird nicht gemergt', async () => {
+  for (const now of [
+    node({ headRefOid: 'neu' }), node({ mergeable: 'CONFLICTING' }), node({ state: 'CLOSED' }),
+    node({ mergeable: 'UNKNOWN' }), node({}, null), node({}, { state: 'PENDING', contexts: { nodes: [] } }),
+  ]) {
+    const api = fake(now);
+    await assert.rejects(mergeOne(api, shown, { wait: 0, tries: 2 }));
+    assert.deepEqual(api.merged, []);
+  }
+});
+
+test('Ohne Tests nur mit ausdrücklicher Erlaubnis', async () => {
+  const api = fake(node({}, null));
+  await mergeOne(api, shown, { allowUntested: true });
+  assert.deepEqual(api.merged, ['A']);
+});
+
+test('Merge schickt den geprüften Commit mit', async () => {
+  let sent;
+  const api = createGitHub('x', async (_, o) => {
+    sent = JSON.parse(o.body).variables;
+    return new Response(JSON.stringify({ data: { mergePullRequest: { pullRequest: { state: 'MERGED' } } } }));
+  });
+  await api.merge(shown);
+  assert.deepEqual(sent, { id: 'A', oid: 'abc', method: 'MERGE' });
+});

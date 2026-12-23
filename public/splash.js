@@ -36,7 +36,7 @@ export async function runSplash(steps) {
   el.classList.add('gone');
   if (!calm) {
     app.classList.add('arrive');
-    setTimeout(() => app.classList.remove('arrive'), 600);
+    setTimeout(() => app.classList.remove('arrive'), 1500);
   }
   await sleep(calm ? 0 : 320);
   el.remove();

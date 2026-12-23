@@ -24,10 +24,11 @@ einen Hinweis. Das Datum kennt nur der Server, deshalb geht das nur mit eingesch
 
 ## Veröffentlichen
 
-    npm run deploy
+Jeder Merge auf `main` geht von selbst online: Cloudflare Workers Builds führt `npm test` aus
+und veröffentlicht nur, wenn alles grün ist. Vor dem Commit `npm run version` ausführen, das zählt
+die Version hoch, die unten in der App steht. Sonst schlägt ein Test fehl.
 
-Das zählt auch die Version hoch, die unten in der App steht (`version.mjs`). Danach
-`public/version.js` mit einchecken.
+Von Hand geht es mit `npm run deploy`.
 
 Einmalig beim Einrichten: `account_id`, `database_id` und `ALLOWED_LOGIN` in `wrangler.jsonc`
 anpassen, dann `npx wrangler d1 migrations apply gruenphase --remote` und

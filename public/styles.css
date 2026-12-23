@@ -152,6 +152,31 @@ a.merge { display: inline-flex; align-items: center; text-decoration: none; }
 .version { padding: 20px var(--pad) 4px; color: var(--muted); font-size: .8125rem; }
 .login .version { padding-inline: 0; }
 
+/* Startanimation: das Logo zeichnet sich mit dem Ladefortschritt, dann öffnet Grün die App */
+#splash { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--ground); transition: opacity .3s; animation: giveup 0s 25s forwards; }
+#splash::before { content: ""; position: absolute; inset: 0; background: var(--brand); clip-path: circle(0 at 50% 42%); transition: clip-path .5s cubic-bezier(.6, 0, .3, 1); }
+#splash > * { position: relative; }
+#splash svg { width: min(58vw, 260px); height: auto; overflow: visible; }
+#splash .track { stroke: #16301e; stroke-width: 40; }
+#splash .line { stroke-width: 40; stroke-dasharray: 100 200; stroke-dashoffset: 101; transition: stroke-dashoffset .32s ease-out; }
+#splash .short { stroke: #a9f5b8; }
+#splash .long { stroke: #fff; }
+#splash circle { fill: var(--ground); stroke: #24492f; stroke-width: 22; transition: stroke .25s, fill .25s; }
+#splash.s1 .n1, #splash.s2 .n2, #splash.s3 .n3 { stroke: #fff; fill: var(--button); }
+/* Solange ein Schritt lädt, wächst die Linie langsam auf den nächsten Punkt zu und der pulsiert. */
+#splash.s1 .short, #splash.s2 .long { stroke-dashoffset: 38; transition: stroke-dashoffset 3s cubic-bezier(.1, .7, .3, 1); }
+#splash.s2 .short, #splash.s3 .long { stroke-dashoffset: 0; transition: stroke-dashoffset .32s ease-out; }
+#splash:not(.s1) .n1, #splash.s1:not(.s2) .n2, #splash.s2:not(.s3) .n3 { animation: wait 1s ease-in-out infinite alternate; }
+#splash .word { margin-top: 34px; font-size: 2rem; font-weight: 720; letter-spacing: -.03em; }
+#splash .status { margin-top: 6px; min-height: 1.4em; color: var(--muted); transition: opacity .2s; }
+#splash.open::before { clip-path: circle(150% at 50% 42%); }
+#splash.open .status { opacity: 0; }
+#splash.gone { opacity: 0; pointer-events: none; }
+body:has(#splash:not(.gone)) { overflow: hidden; }
+noscript { position: fixed; z-index: 11; left: 20px; right: 20px; top: 40px; text-align: center; }
+@keyframes wait { to { stroke: var(--green); } }
+@keyframes giveup { to { visibility: hidden; } }
+
 /* Handy: der Merge-Knopf liegt fest unten in Daumenreichweite */
 @media (max-width: 899px) {
   .dock { position: fixed; z-index: 2; left: 0; right: 0; bottom: 0; padding: 12px var(--pad) calc(12px + env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); }

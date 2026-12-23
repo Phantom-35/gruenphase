@@ -3,6 +3,7 @@ import { advise, claudePrompt, claudeUrl } from './advice.js';
 import { createDemo } from './demo.js';
 import { RENEW_URL, expiryText, stage } from './expiry.js';
 import * as push from './push.js';
+import { dropSplash, runSplash } from './splash.js';
 import { RELEASED, VERSION } from './version.js';
 
 const TOKEN_KEY = 'gruenphase.token';
@@ -255,22 +256,38 @@ async function setPush(on) {
 }
 
 function connect(token) {
-  start(createGitHub(token));
+  const isOn = push.isOn();
+  start(createGitHub(token), false, isOn);
   state.token = token;
   state.expires = localStorage.getItem(EXPIRES_KEY);
   const mine = session;
-  push.isOn().then((on) => { if (mine === session) { state.push = on; render(); } }).catch(() => {});
+  isOn.then((on) => { if (mine === session) { state.push = on; render(); } }).catch(() => {});
   push.sync(token).then((answer) => { if (answer && mine === session) { learnExpiry(answer); render(); } }).catch(() => {});
 }
 
-function start(api, demo = false) {
+// Holt das Profilbild vorab, damit es nicht erst in der fertigen App auftaucht.
+async function loadAvatar() {
+  if (!state.user?.avatar) return;
+  const img = new Image();
+  img.src = state.user.avatar;
+  await Promise.race([img.decode().catch(() => {}), sleep(1500)]);
+}
+
+function start(api, demo = false, isOn = null) {
   session++;
   Object.assign(state, {
     api, demo, token: null, push: null, pushError: null, expires: null, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
     open: new Set(), failed: new Map(), merging: new Set(), merged: [],
     acting: new Map(), history: null, historyOpen: false, historyError: null,
   });
-  refresh();
+  // Alles gleichzeitig laden und erst dann die App zeigen.
+  const prs = refresh().then(loadAvatar);
+  const past = loadHistory();
+  runSplash([
+    ['App wird gestartet', Promise.race([isOn, sleep(1500)])],
+    ['Pull Requests werden geladen', prs],
+    ['Verlauf wird geladen', past],
+  ]);
 }
 function logout(message = null) {
   session++;
@@ -655,7 +672,7 @@ function render() {
 // ---------- Aktuell bleiben, auch als installierte App ohne Neuladen-Knopf ----------
 let version = null;
 async function fingerprint() {
-  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'expiry.js', 'version.js', 'styles.css'];
+  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'expiry.js', 'version.js', 'splash.js', 'styles.css'];
   try {
     const tags = await Promise.all(files.map(async (f) => {
       const res = await fetch(f, { method: 'HEAD', cache: 'no-store' });
@@ -703,6 +720,7 @@ function pullToRefresh() {
 
 // In fremde Seiten eingebettet könnte jemand Klicks auf "Mergen" erschleichen. Dann startet die App gar nicht.
 if (window.top !== window.self) {
+  dropSplash();
   app.textContent = 'Grünphase läuft nicht in eingebetteten Seiten.';
 } else {
   document.addEventListener('visibilitychange', () => (document.hidden ? clearTimeout(timer) : wake()));
@@ -716,7 +734,10 @@ if (window.top !== window.self) {
   fingerprint().then((f) => { version = f; });
   const saved = localStorage.getItem(TOKEN_KEY);
   if (saved) connect(saved);
-  else render();
+  else {
+    render();
+    dropSplash();
+  }
   if (location.hash === '#token') {
     history.replaceState(null, '', './');
     renewDialog();

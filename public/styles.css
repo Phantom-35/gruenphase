@@ -32,7 +32,8 @@ a { color: var(--link); text-underline-offset: 3px; }
 button, input, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; cursor: pointer; touch-action: manipulation; }
 button:disabled { cursor: default; }
-:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+:focus { outline: none; }
+.keys :focus-visible, textarea:focus-visible, input:not([type=checkbox]):focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
 svg { display: block; }
 .sr-only { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
@@ -87,7 +88,7 @@ html:has(#splash.gone) { background: var(--panel); }
 .strip:hover { background: #c22b2c; }
 .strip span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip svg { flex: none; }
-.strip:focus-visible { outline-offset: -5px; }
+.keys .strip:focus-visible { outline-offset: -5px; }
 .group { scroll-margin-top: 16px; }
 
 /* Panel schiebt sich über den Kopf */
@@ -117,14 +118,29 @@ a.main { color: inherit; text-decoration: none; display: block; }
 .main .repo { color: var(--muted); font-size: .875rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main .title { font-weight: 600; line-height: 1.3; margin: 1px 0 3px; overflow-wrap: anywhere; }
 .main .why { font-size: .875rem; color: #d3e8d8; }
-.main:hover .title { text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
+@media (hover: hover) { .main:hover .title { text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; } }
+
+/* Aufgeklappt hebt sich der Pull Request als eigene Fläche von der Liste ab */
+.pr { isolation: isolate; transition: margin .32s cubic-bezier(.3, .8, .3, 1); }
+.pr::after { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--pad) - 12px); border-radius: 20px; background: #15401f; opacity: 0; transition: opacity .25s; }
+.pr.open { margin: 8px 0; }
+.pr.open::after { opacity: 1; }
+.pr::before { transition: opacity .2s; }
+.pr.open::before, .pr.open + .pr::before { opacity: 0; }
+.pr.open .quiet { background: #28603a; }
+.pr.open .quiet:hover:not(:disabled) { background: #327446; }
+.pr.open .main .title { text-decoration: none; }
+.pr .why svg { display: inline-block; width: 16px; height: 16px; margin: -2px 0 0 6px; vertical-align: middle; color: var(--muted); transition: transform .32s cubic-bezier(.3, .8, .3, 1); }
+.pr.open .why svg { transform: rotate(180deg); }
+.fold { grid-column: 2 / -1; display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows .32s cubic-bezier(.3, .8, .3, 1), opacity .2s; }
+.pr.open .fold { grid-template-rows: 1fr; opacity: 1; }
 .merge { min-height: 44px; padding: 0 16px; border-radius: 12px; background: var(--brand); font-weight: 620; font-size: .9375rem; color: #fff; }
 .merge:hover:not(:disabled) { background: var(--button-hover); }
 .merge:disabled { opacity: .55; }
 .merge.quiet { background: var(--raised); color: var(--ink); }
 .merge.quiet:hover:not(:disabled) { background: #1f4a2a; }
 .row .fail { grid-column: 2 / -1; color: var(--red); font-size: .9375rem; padding-bottom: 14px; }
-.more { grid-column: 2 / -1; padding-bottom: 18px; font-size: .9375rem; }
+.more { min-height: 0; overflow: hidden; font-size: .9375rem; }
 .more .facts { color: var(--muted); overflow-wrap: anywhere; }
 .more ul { margin: 10px 0; }
 .more li { display: flex; align-items: center; gap: 10px; min-height: 34px; overflow-wrap: anywhere; }
@@ -135,7 +151,7 @@ a.main { color: inherit; text-decoration: none; display: block; }
 .tip-line { grid-column: 2 / -1; padding-bottom: 16px; font-size: .9375rem; color: #d3e8d8; }
 .tip-line .merge { margin-top: 10px; }
 .more .say { margin-bottom: 8px; }
-.more .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.more .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
 a.merge { display: inline-flex; align-items: center; text-decoration: none; }
 .history { margin-top: 12px; }
 /* Verlauf als Branch-Graph wie im Logo: Jeder PR ist ein Zweig in der Farbe seines Repos */

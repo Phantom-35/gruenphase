@@ -1,4 +1,4 @@
 // Wird von version.mjs geschrieben, nicht von Hand ändern.
-export const VERSION = '2.7';
+export const VERSION = '2.8';
 export const RELEASED = '2026-12-23';
-export const CHECKSUM = '14aeb1a4c1b33689';
+export const CHECKSUM = '4cb920de4a642151';

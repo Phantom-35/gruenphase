@@ -475,16 +475,23 @@ function row(pr) {
   const open = state.open.has(pr.id);
   const busy = state.merging.has(pr.id);
   const fail = state.failed.get(pr.id);
-  const toggle = () => { open ? state.open.delete(pr.id) : state.open.add(pr.id); render(); };
+  // Klappt nur diese Zeile auf oder zu. Ein komplettes Neuzeichnen würde die Bewegung abschneiden.
+  const toggle = () => {
+    const now = !state.open.has(pr.id);
+    now ? state.open.add(pr.id) : state.open.delete(pr.id);
+    li.classList.toggle('open', now);
+    li.querySelector('.main').setAttribute('aria-expanded', String(now));
+    li.querySelector('.fold').inert = !now;
+  };
   const canMerge = group === 'ready' || group === 'untested';
   const tip = advise(pr, claudeOn());
   const acting = state.acting.get(pr.id);
-  return h('li', { cls: 'row' },
+  const li = h('li', { cls: `row pr${open ? ' open' : ''}` },
     h('span', { cls: `status ${group}` }, group === 'running' ? progressRing(pr) : icon(group)),
     h('button', { cls: 'main', 'data-key': `row-${pr.id}`, 'aria-expanded': String(open), onclick: toggle },
       h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}${pr.author === state.user?.login ? '' : ` von ${pr.author}`}`),
       h('span', { cls: 'title' }, pr.title),
-      h('span', { cls: 'why' }, /^(main|master)$/.test(pr.base) ? text : `${text}, Ziel: ${pr.base}`)),
+      h('span', { cls: 'why' }, /^(main|master)$/.test(pr.base) ? text : `${text}, Ziel: ${pr.base}`, icon('down'))),
     canMerge ? h('button', {
       cls: `merge${group === 'untested' ? ' quiet' : ''}`, 'data-key': `merge-${pr.id}`, disabled: Boolean(state.batch) || Boolean(acting),
       'aria-label': `${pr.repoName} #${pr.number} mergen`, onclick: () => merge([pr], { allowUntested: group === 'untested' }),
@@ -492,7 +499,7 @@ function row(pr) {
     fail && h('p', { cls: 'fail', role: 'alert' }, fail.text),
     acting ? h('p', { cls: 'tip-line' }, acting)
       : group === 'problem' && h('div', { cls: 'tip-line' }, h('p', {}, tip.text), tip.primary && actionButton(pr, tip.primary)),
-    open && h('div', { cls: 'more' },
+    h('div', { cls: 'fold', inert: !open }, h('div', { cls: 'more' },
       group !== 'problem' && h('p', { cls: 'say' }, tip.text),
       h('p', { cls: 'facts' }, `${pr.branch} nach ${pr.base}`),
       h('p', { cls: 'facts' }, `${pr.files} ${pr.files === 1 ? 'Datei' : 'Dateien'}, +${pr.additions} −${pr.deletions}`),
@@ -500,7 +507,8 @@ function row(pr) {
         h('span', { cls: c.state }, icon(c.state)),
         /^https:\/\//.test(c.url ?? '') ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.name) : c.name))),
       h('div', { cls: 'actions' }, tip.others.map((key) => actionButton(pr, key, true)),
-        h('a', { cls: 'merge quiet', href: pr.url, target: '_blank', rel: 'noopener' }, 'Auf GitHub öffnen'))));
+        h('a', { cls: 'merge quiet', href: pr.url, target: '_blank', rel: 'noopener' }, 'Auf GitHub öffnen')))));
+  return li;
 }
 
 const PUSH_INFO = 'Für Mitteilungen liegt dein Token verschlüsselt auf deinem Cloudflare-Server, der jede Minute nachsieht. Beim Ausschalten wird er dort gelöscht.';
@@ -776,6 +784,10 @@ function settingsPage() {
   document.body.append(dialog);
   dialog.showModal();
 }
+
+// Der Rahmen um das gewählte Element hilft beim Bedienen per Tastatur. Bei Maus und Finger stört er nur.
+addEventListener('keydown', () => document.documentElement.classList.add('keys'), true);
+addEventListener('pointerdown', () => document.documentElement.classList.remove('keys'), true);
 
 function render() {
   updateSettings?.();

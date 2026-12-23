@@ -25,7 +25,7 @@ const state = {
   api: null, demo: false, user: null, prs: null, partial: false, error: null, loginError: null,
   repo: null, open: new Set(), failed: new Map(), merging: new Set(), merged: [], batch: null, loading: false, updated: null,
   token: null, push: null, pushBusy: false, pushError: null, expires: null,
-  acting: new Map(), history: null, historyOpen: false, historyError: null,
+  acting: new Map(), history: null, historyOpen: null, historyError: null,
 };
 let timer = 0;
 let session = 0;
@@ -112,7 +112,10 @@ async function refresh() {
   try {
     const { user, prs, partial } = await state.api.list();
     if (mine !== session) return;
+    const ids = (all) => all.map((p) => p.id).sort().join();
+    const changed = state.prs && ids(state.prs) !== ids(prs);
     Object.assign(state, { user, prs, partial, error: null, updated: new Date() });
+    if (changed && !state.acting.size && historyShown()) loadHistory();
     for (const [id, f] of state.failed) {
       const pr = prs.find((p) => p.id === id);
       if (pr ? pr.headOid !== f.oid : f.oid) state.failed.delete(id);
@@ -170,7 +173,7 @@ async function merge(prs, allowUntested = false) {
   state.batch = null;
   if (stop) return logout(stop.message);
   const left = prs.length - done.length;
-  if (state.historyOpen) loadHistory();
+  if (historyShown()) loadHistory();
   if (!done.length) showResult('bad', 'problem', 'Nicht gemergt', [left > 1 ? `${left} Pull Requests sind noch offen. Der Grund steht jeweils dabei.` : reason]);
   else {
     showResult('merged', 'merged', prs.length === 1 ? 'Erfolgreich gemergt' : left ? `${done.length} von ${prs.length} gemergt` : `${plural(done.length)} gemergt`,
@@ -196,7 +199,7 @@ async function act(pr, doing, done, run) {
     while (state.loading && mine === session) await sleep(200);
     if (mine !== session) return;
     await refresh();
-    if (mine === session && state.historyOpen) await loadHistory();
+    if (mine === session && historyShown()) await loadHistory();
   } catch (err) {
     if (mine !== session) return;
     if (err instanceof AuthError) return logout(err.message);
@@ -209,6 +212,8 @@ async function act(pr, doing, done, run) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Ist nichts offen, zeigt die Seite den Verlauf von selbst. Sonst entscheidet der Klick.
+const historyShown = () => state.historyOpen ?? state.prs?.length === 0;
 const claudeOn = () => !localStorage.getItem(CLAUDE_OFF_KEY);
 
 async function loadHistory() {
@@ -278,7 +283,7 @@ function start(api, demo = false, isOn = null) {
   Object.assign(state, {
     api, demo, token: null, push: null, pushError: null, expires: null, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
     open: new Set(), failed: new Map(), merging: new Set(), merged: [],
-    acting: new Map(), history: null, historyOpen: false, historyError: null,
+    acting: new Map(), history: null, historyOpen: null, historyError: null,
   });
   // Alles gleichzeitig laden und erst dann die App zeigen.
   const prs = refresh().then(loadAvatar);
@@ -314,9 +319,17 @@ function graph(prs) {
     const reaches = group === 'ready' || group === 'running';
     const d = reaches ? `M${x} 14c36 0 30 78 70 78` : `M${x} 14c14 0 21 12 26 28`;
     g.append(svg('g', { class: `${group}${state.merging.has(pr.id) ? ' merging' : ''}` },
-      svg('path', { class: 'lane', d }), svg('circle', { cx: x, cy: 14, r: 8 })));
+      svg('path', { class: 'lane', d }), svg('circle', { cx: x, cy: 14, r: 9 })));
   });
   return g;
+}
+
+// Das Häkchen aus der Startanimation: alles erledigt.
+function mark() {
+  const node = (cx, cy) => svg('circle', { cx, cy, r: 34 });
+  return svg('svg', { viewBox: '80 116 352 300', class: 'mark', 'aria-hidden': 'true' },
+    svg('path', { class: 'short', d: 'M136 270C170 276 200 306 218 358' }), svg('path', { d: 'M218 358C246 276 300 208 376 166' }),
+    node(136, 270), node(218, 358), node(376, 166));
 }
 
 function headline(ready, running, problem, total) {
@@ -342,12 +355,14 @@ function hero() {
     const time = state.updated.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
     sub = ready.length && rest ? `${rest} weitere offen, Stand ${time}` : `Stand ${time}`;
   }
+  if (state.updated && !prs.length) sub = `Neue Pull Requests erscheinen hier von selbst. ${sub}`;
   if (state.batch) {
     const current = state.prs.find((p) => state.merging.has(p.id));
     if (current) sub = `${current.repoName} #${current.number}`;
   }
-  const go = ready.length > 0 || state.batch;
-  return h('header', { cls: `hero${go ? ' go' : ''}` },
+  const clear = state.prs?.length === 0;
+  const go = ready.length > 0 || state.batch || clear;
+  return h('header', { cls: `hero${go ? ' go' : ''}${clear ? ' clear' : ''}` },
     h('div', { cls: 'bar' },
       brand(),
       h('button', { cls: `icon-btn${state.loading ? ' spin' : ''}`, 'data-key': 'refresh', 'aria-label': 'Aktualisieren', onclick: refresh }, icon('refresh')),
@@ -358,7 +373,8 @@ function hero() {
         h('h1', {}, headline(ready.length, running, inGroup('problem').length, prs.length)),
         sub && h('p', { cls: 'sub' }, sub)),
       prs.length > 0 && graph(sorted),
-      go && h('div', { cls: 'dock' },
+      clear && mark(),
+      (ready.length > 0 || state.batch) && h('div', { cls: 'dock' },
         h('button', { cls: 'big', 'data-key': 'all', disabled: Boolean(state.batch), onclick: () => merge(ready) },
           state.batch ? 'Wird gemergt …' : ready.length === 1 ? 'Den grünen mergen' : `Alle ${ready.length} grünen mergen`))));
 }
@@ -537,7 +553,7 @@ const versionLine = () => h('p', { cls: 'version' }, versionText());
 
 function historySection() {
   if (!state.prs) return null;
-  const open = state.historyOpen;
+  const open = historyShown();
   const toggle = () => { state.historyOpen = !open; render(); if (!open) loadHistory(); };
   const entry = (pr) => {
     const fail = state.failed.get(pr.id);
@@ -578,7 +594,7 @@ function list() {
       return prs.length > 0 && h('section', { cls: 'group' },
         h('h2', {}, name, h('span', {}, ` ${prs.length}`)), h('ul', {}, prs.map(row)));
     }),
-    state.merged.length > 0 && h('section', { cls: 'group' },
+    state.merged.length > 0 && !historyShown() && h('section', { cls: 'group' },
       h('h2', {}, 'Gerade gemergt', h('span', {}, ` ${state.merged.length}`)),
       h('ul', {}, state.merged.map((pr) => h('li', { cls: 'row' },
         h('span', { cls: 'status merged' }, icon('merged')),
@@ -586,7 +602,6 @@ function list() {
           h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
           h('span', { cls: 'title' }, pr.title)))))),
     state.prs === null && !state.error && h('div', { cls: 'loading', 'aria-hidden': 'true' }, [1, 2, 3].map(() => h('div'))),
-    state.prs?.length === 0 && h('p', { cls: 'empty' }, 'Gerade ist kein Pull Request offen. Neue erscheinen hier von selbst, solange die App offen ist.'),
     historySection(),
     versionLine());
 }
@@ -613,7 +628,7 @@ function login() {
     connect(token);
   };
   const lanes = [0, 1, 2].map((i) => svg('g', { class: 'ready' },
-    svg('path', { class: 'lane', d: `M${10 + i * 52} 14c36 0 30 78 70 78` }), svg('circle', { cx: 10 + i * 52, cy: 14, r: 8 })));
+    svg('path', { class: 'lane', d: `M${10 + i * 52} 14c36 0 30 78 70 78` }), svg('circle', { cx: 10 + i * 52, cy: 14, r: 9 })));
   return [
     h('header', { cls: 'hero go' },
       h('div', { cls: 'bar' }, brand()),
@@ -661,7 +676,7 @@ function accountDialog() {
 function render() {
   const key = document.activeElement?.dataset?.key;
   const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
-  app.className = state.api ? '' : 'login';
+  app.classList.toggle('login', !state.api);
   app.replaceChildren(...(state.api ? [hero(), list()] : login()));
   app.classList.toggle('docked', Boolean(app.querySelector('.dock')));
   const pills = document.querySelector('.pills');

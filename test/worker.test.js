@@ -34,10 +34,11 @@ async function setup(t, now) {
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
   const { kty, crv, x, y, d } = await crypto.subtle.exportKey('jwk', pair.privateKey);
   const device = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const world = { login: 'Ich', expiry: null, status: 200, pushStatus: 201, pushes: 0, prs: [] };
+  const world = { login: 'Ich', expiry: null, status: 200, pushStatus: 201, pushes: 0, prs: [], deny: 0 };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (String(url).startsWith('https://web.push.apple.com/')) { world.pushes++; return new Response('', { status: world.pushStatus }); }
     assert.equal(url, 'https://api.github.com/graphql');
+    if (world.deny > 0) { world.deny--; return new Response('{}', { status: 401 }); }
     if (world.status !== 200) return new Response('{}', { status: world.status });
     const { variables } = JSON.parse(init.body);
     if (variables?.ids) return Response.json({ data: { nodes: variables.ids.map((id) => world.prs.find((p) => p.id === id) ?? null) } });
@@ -53,7 +54,7 @@ async function setup(t, now) {
     const res = await worker.fetch(new Request('https://app/api/push', { method, body, headers: { Authorization: 'Bearer ghp_geheimgeheim', 'Content-Length': String(body.length) } }), env);
     return { status: res.status, ...(await res.json()) };
   };
-  const run = async (at) => { t.mock.timers.setTime(+new Date(at)); const before = world.pushes; await check(env); return world.pushes - before; };
+  const run = async (at) => { t.mock.timers.setTime(+new Date(at)); const before = world.pushes; await check(env, [0, 0, 0]); return world.pushes - before; };
   return { env, world, call, run };
 }
 
@@ -79,7 +80,6 @@ test('Abgelaufener Token: eine Mitteilung, Token gelöscht, Gerät bleibt', asyn
   const { env, world, call, run } = await setup(t, '2027-01-01T10:00:00Z');
   await call('POST');
   world.status = 401;
-  for (let i = 0; i < 4; i++) assert.equal(await run(`2027-01-31T12:5${i}:00Z`), 0, 'ein Aussetzer zählt noch nicht');
   assert.equal(await run('2027-01-31T13:00:00Z'), 1);
   assert.equal(env.DB.row(), undefined);
   assert.equal(env.DB.devices(), 1);
@@ -117,19 +117,15 @@ test('Scheitert die Testmitteilung, bleibt kein Token auf dem Server', async (t)
   assert.equal(env.DB.devices(), 0);
 });
 
-test('Kurze Ablehnungen durch GitHub löschen den Token nicht, ein erreichtes Ablaufdatum sofort', async (t) => {
+test('Eine kurze Ablehnung durch GitHub löscht den Token nicht', async (t) => {
   const { env, world, call, run } = await setup(t, '2027-01-01T10:00:00Z');
-  world.expiry = '2027-03-31 12:00:00 UTC';
   await call('POST');
-  for (let round = 0; round < 3; round++) {
-    world.status = 401;
-    for (let i = 0; i < 4; i++) assert.equal(await run('2027-01-02T10:00:00Z'), 0);
-    world.status = 200;
-    await run('2027-01-02T10:10:00Z');
-    assert.equal(env.DB.row().denied, 0);
-  }
-  world.status = 401;
-  assert.equal(await run('2027-03-31T12:01:00Z'), 1);
+  world.deny = 3;
+  assert.equal(await run('2027-01-02T10:00:00Z'), 0);
+  assert.equal(world.deny, 0);
+  assert.ok(env.DB.row());
+  world.deny = 4;
+  assert.equal(await run('2027-01-02T10:01:00Z'), 1);
   assert.equal(env.DB.row(), undefined);
 });
 

@@ -4,11 +4,11 @@ import { expiryText, parseExpiry, stage } from '../public/expiry.js';
 import { findNews, toMessages } from './notify.js';
 import { fromB64, sendPush, toB64, validSubscription, vapidPublicKey } from './webpush.js';
 
-// So oft hintereinander muss GitHub den Token ablehnen, bevor er als abgelaufen gilt. Einmal kann ein Aussetzer sein.
-const DENIED_MAX = 5;
+// Lehnt GitHub den gespeicherten Token ab, kann das ein Aussetzer sein. Nach diesen Pausen (ms) noch einmal fragen, erst dann gilt er als abgelaufen.
+const RETRIES = [5000, 10000, 20000];
 const SUBJECT = 'https://github.com/Phantom-35/gruenphase';
 // GitHub verlangt einen User-Agent, im Browser setzt ihn der Browser.
-const github = (token) => createGitHub(token, (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'User-Agent': 'gruenphase' } }));
+const github = (token, retries) => createGitHub(token, (url, init) => fetch(url, { ...init, headers: { ...init.headers, 'User-Agent': 'gruenphase' } }), retries);
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
 
@@ -87,7 +87,7 @@ async function api(request, env, path) {
     return json({ ok: true });
   }
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO account (login, token, expires, reminded) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (login) DO UPDATE SET token = ?2, expires = ?3, reminded = ?4, denied = 0')
+    env.DB.prepare('INSERT INTO account (login, token, expires, reminded) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (login) DO UPDATE SET token = ?2, expires = ?3, reminded = ?4')
       // Wer die App gerade offen hat, sieht den Hinweis dort. Diese Stufe braucht dann keine Mitteilung mehr.
       .bind(login, await seal(env, login, token), expires, reminderKey(expires)),
     env.DB.prepare('INSERT INTO device (endpoint, login, p256dh, auth) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (endpoint) DO UPDATE SET login = ?2, p256dh = ?3, auth = ?4').bind(endpoint, login, keys.p256dh, keys.auth),
@@ -103,30 +103,23 @@ async function api(request, env, path) {
   return json({ ok: true, expires });
 }
 
-export async function check(env) {
-  const account = await env.DB.prepare('SELECT login, token, seen, expires, reminded, denied FROM account WHERE login = ? COLLATE NOCASE').bind(env.ALLOWED_LOGIN).first();
+export async function check(env, retries = RETRIES) {
+  const account = await env.DB.prepare('SELECT login, token, seen, expires, reminded FROM account WHERE login = ? COLLATE NOCASE').bind(env.ALLOWED_LOGIN).first();
   if (!account) return;
   let result;
   let expires;
   try {
-    const gh = github(await unseal(env, account.login, account.token));
+    const gh = github(await unseal(env, account.login, account.token), retries);
     result = await gh.list();
     expires = parseExpiry(gh.expiry());
   } catch (err) {
     if (!(err instanceof AuthError)) throw err;
-    const denied = account.denied + 1;
-    const over = account.expires && new Date(account.expires) <= new Date();
-    if (denied < DENIED_MAX && !over) {
-      await env.DB.prepare('UPDATE account SET denied = ? WHERE login = ? AND token = ?').bind(denied, account.login, account.token).run();
-      return;
-    }
     const outcomes = await sendAll(env, account.login, [{ title: 'GitHub-Token abgelaufen', body: 'Tippe hier und erstelle einen neuen, dann kommen wieder Mitteilungen.', tag: 'token', open: 'token' }]);
     if (lost(outcomes)) return;
     // Nur löschen, wenn nicht gerade ein neuer Token eingetragen wurde.
     await env.DB.prepare('DELETE FROM account WHERE login = ? AND token = ?').bind(account.login, account.token).run();
     return;
   }
-  if (account.denied) await env.DB.prepare('UPDATE account SET denied = 0 WHERE login = ?').bind(account.login).run();
   const { news, seen, ready } = findNews(account.seen === null ? null : JSON.parse(account.seen), result.prs, result.partial);
   let next = JSON.stringify(seen);
   if (news.length) {

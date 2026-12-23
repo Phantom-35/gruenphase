@@ -88,7 +88,7 @@ html:has(#splash.gone) { background: var(--panel); }
 .strip:hover { background: #c22b2c; }
 .strip span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .strip svg { flex: none; }
-.keys .strip:focus-visible { outline-offset: -5px; }
+.keys .strip:focus-visible, .keys .more :focus-visible { outline-offset: -5px; }
 .group { scroll-margin-top: 16px; }
 
 /* Panel schiebt sich über den Kopf */
@@ -124,11 +124,26 @@ a.main { color: inherit; text-decoration: none; display: block; }
 .pr { isolation: isolate; transition: margin .32s cubic-bezier(.3, .8, .3, 1); }
 .pr::after { content: ""; position: absolute; z-index: -1; inset: 0 calc(var(--pad) - 12px); border-radius: 20px; background: #15401f; opacity: 0; transition: opacity .25s; }
 .pr.open { margin: 8px 0; }
+.row.ghost { position: absolute; left: 0; right: 0; margin: 0; }
 .pr.open::after { opacity: 1; }
 .pr::before { transition: opacity .2s; }
 .pr.open::before, .pr.open + .pr::before { opacity: 0; }
-.pr.open .quiet { background: #28603a; }
-.pr.open .quiet:hover:not(:disabled) { background: #327446; }
+.more .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
+/* Aktionen: die wichtigste gefüllt, der Rest dunkel eingelassen */
+.act { display: inline-flex; align-items: center; justify-content: center; gap: 9px; text-decoration: none; }
+.act svg { flex: none; width: 18px; height: 18px; }
+.act:active:not(:disabled) { transform: scale(.97); }
+.more .act { background: var(--panel); color: var(--ink); }
+.more .act:hover:not(:disabled) { background: var(--ground); }
+.more .act.force { background: var(--button); color: #fff; }
+.more .act.force:hover:not(:disabled) { background: var(--button-hover); }
+.more .act.close { color: var(--red); }
+@media (max-width: 699px) {
+  .tip-line .act { width: 100%; min-height: 50px; border-radius: 14px; }
+  .more .actions { display: grid; grid-template-columns: 1fr 1fr; }
+  .more .act { min-height: 50px; border-radius: 14px; }
+  .more .actions > :first-child:nth-last-child(odd) { grid-column: 1 / -1; }
+}
 .pr.open .main .title { text-decoration: none; }
 .pr .why svg { display: inline-block; width: 16px; height: 16px; margin: -2px 0 0 6px; vertical-align: middle; color: var(--muted); transition: transform .32s cubic-bezier(.3, .8, .3, 1); }
 .pr.open .why svg { transform: rotate(180deg); }
@@ -151,7 +166,6 @@ a.main { color: inherit; text-decoration: none; display: block; }
 .tip-line { grid-column: 2 / -1; padding-bottom: 16px; font-size: .9375rem; color: #d3e8d8; }
 .tip-line .merge { margin-top: 10px; }
 .more .say { margin-bottom: 8px; }
-.more .actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
 a.merge { display: inline-flex; align-items: center; text-decoration: none; }
 .history { margin-top: 12px; }
 /* Verlauf als Branch-Graph wie im Logo: Jeder PR ist ein Zweig in der Farbe seines Repos */

@@ -2,6 +2,7 @@ import { AuthError, HISTORY_MAX, classify, closeOne, createGitHub, mergeOne, rer
 import { advise, claudePrompt, claudeUrl } from './advice.js';
 import { createDemo } from './demo.js';
 import { RENEW_URL, expiryText, stage } from './expiry.js';
+import { play, snapshot } from './motion.js';
 import * as push from './push.js';
 import { dropSplash, runSplash } from './splash.js';
 import { RELEASED, VERSION } from './version.js';
@@ -29,6 +30,7 @@ const state = {
 };
 let timer = 0;
 let session = 0;
+let known = new Set(); // schon gezeigte Pull Requests, neue leuchten kurz auf
 
 // ---------- DOM-Helfer. Texte von GitHub landen immer als Text im DOM, nie als HTML. ----------
 function h(tag, props = {}, ...kids) {
@@ -57,6 +59,8 @@ const SHAPES = {
   down: 'M6 9l6 6 6-6',
   draft: 'M4 20l1-4.5L16.5 4 20 7.5 8.5 19 4 20',
   close: 'M6 6l12 12M18 6L6 18',
+  out: 'M9 5H5v14h14v-4M13 5h6v6M19 5l-8.5 8.5',
+  spark: 'M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2L12 3',
   refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 4.5V11h-6.5',
   user: 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4.5 20.5c1-4 4-6 7.5-6s6.5 2 7.5 6',
   eye: 'M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
@@ -323,7 +327,7 @@ function graph(prs) {
     const { group } = classify(pr);
     const reaches = group === 'ready' || group === 'running';
     const d = reaches ? `M${x} 14c36 0 30 78 70 78` : `M${x} 14c14 0 21 12 26 28`;
-    g.append(svg('g', { class: `${group}${state.merging.has(pr.id) ? ' merging' : ''}` },
+    g.append(svg('g', { 'data-lane': pr.id, 'data-x': x, class: `${group}${state.merging.has(pr.id) ? ' merging' : ''}` },
       svg('path', { class: 'lane', d }), svg('circle', { cx: x, cy: 14, r: 9 })));
   });
   return g;
@@ -458,16 +462,16 @@ function claudeDialog(pr) {
 }
 
 const ACTIONS = {
-  claude: ['An Claude senden', claudeDialog],
-  rerun: ['Tests neu starten', askRerun],
-  force: ['Trotzdem mergen', askForce],
-  close: ['Schließen', askClose],
+  claude: ['An Claude senden', claudeDialog, 'spark'],
+  rerun: ['Tests neu starten', askRerun, 'refresh'],
+  force: ['Trotzdem mergen', askForce, 'merged'],
+  close: ['Schließen', askClose, 'close'],
 };
-function actionButton(pr, key, quiet) {
-  const [label, run] = ACTIONS[key];
+function actionButton(pr, key) {
+  const [label, run, symbol] = ACTIONS[key];
   return h('button', {
-    cls: `merge${quiet ? ' quiet' : ''}`, 'data-key': `${key}-${pr.id}`, disabled: Boolean(state.batch) || state.acting.has(pr.id), onclick: () => run(pr),
-  }, label);
+    cls: `merge act ${key}`, 'data-key': `${key}-${pr.id}`, disabled: Boolean(state.batch) || state.acting.has(pr.id), onclick: () => run(pr),
+  }, icon(symbol), label);
 }
 
 function row(pr) {
@@ -486,7 +490,7 @@ function row(pr) {
   const canMerge = group === 'ready' || group === 'untested';
   const tip = advise(pr, claudeOn());
   const acting = state.acting.get(pr.id);
-  const li = h('li', { cls: `row pr${open ? ' open' : ''}` },
+  const li = h('li', { cls: `row pr${open ? ' open' : ''}`, 'data-flip': `p-${pr.id}` },
     h('span', { cls: `status ${group}` }, group === 'running' ? progressRing(pr) : icon(group)),
     h('button', { cls: 'main', 'data-key': `row-${pr.id}`, 'aria-expanded': String(open), onclick: toggle },
       h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}${pr.author === state.user?.login ? '' : ` von ${pr.author}`}`),
@@ -506,8 +510,8 @@ function row(pr) {
       pr.checks.length > 0 && h('ul', {}, pr.checks.map((c) => h('li', {},
         h('span', { cls: c.state }, icon(c.state)),
         /^https:\/\//.test(c.url ?? '') ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.name) : c.name))),
-      h('div', { cls: 'actions' }, tip.others.map((key) => actionButton(pr, key, true)),
-        h('a', { cls: 'merge quiet', href: pr.url, target: '_blank', rel: 'noopener' }, 'Auf GitHub öffnen')))));
+      h('div', { cls: 'actions' }, tip.others.map((key) => actionButton(pr, key)),
+        h('a', { cls: 'merge act', href: pr.url, target: '_blank', rel: 'noopener', 'aria-label': 'Auf GitHub öffnen' }, icon('out'), 'GitHub')))));
   return li;
 }
 
@@ -577,7 +581,7 @@ const when = (iso) => {
 };
 
 const versionText = () => `Version ${VERSION} vom ${new Date(`${RELEASED}T12:00:00`).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })}`;
-const versionLine = () => h('p', { cls: 'version' }, versionText());
+const versionLine = () => h('p', { cls: 'version', 'data-flip': 'version' }, versionText());
 
 // Jedes Repo bekommt eine feste Farbe. Der Name bestimmt sie, bei Gleichstand rückt das nächste weiter.
 const COLORS = 7;
@@ -610,7 +614,7 @@ function historySection() {
   const entry = (pr) => {
     const fail = state.failed.get(pr.id);
     const acting = state.acting.get(pr.id);
-    return h('li', { cls: `row c${colors.get(pr.repoName)}${pr.merged ? '' : ' closed'}` },
+    return h('li', { cls: `row c${colors.get(pr.repoName)}${pr.merged ? '' : ' closed'}`, 'data-flip': `h-${pr.id}` },
       twig(pr.merged),
       h('a', { cls: 'main', href: pr.url, target: '_blank', rel: 'noopener' },
         h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
@@ -628,12 +632,12 @@ function historySection() {
     const merged = prs.filter((p) => p.merged).length;
     return [merged && `${merged} gemergt`, prs.length - merged && `${prs.length - merged} geschlossen`].filter(Boolean).join(', ');
   };
-  return h('section', { cls: 'group history' },
+  return h('section', { cls: 'group history', 'data-flip': 'history' },
     h('h2', {}, h('button', { 'data-key': 'history', 'aria-expanded': String(open), onclick: toggle }, 'Verlauf', icon('down'))),
     open && state.historyError && h('p', { cls: 'note bad' }, state.historyError),
     open && !state.history && !state.historyError && h('p', { cls: 'empty' }, 'Wird geladen …'),
     open && state.history && (state.history.length
-      ? [h('div', { cls: 'timeline' }, [...days].map(([day, prs]) => h('section', {},
+      ? [h('div', { cls: 'timeline' }, [...days].map(([day, prs]) => h('section', { 'data-flip': `day-${day}` },
         h('h3', {}, day, h('span', {}, count(prs))), h('ul', {}, prs.map(entry))))),
       state.history.length === HISTORY_MAX && h('p', { cls: 'hint' }, `Hier stehen immer die letzten ${HISTORY_MAX}.`)]
       : h('p', { cls: 'empty' }, 'Noch nichts gemergt oder geschlossen.')));
@@ -645,21 +649,21 @@ function list() {
     'data-key': `pill-${repo}`, 'aria-pressed': String(state.repo === repo), disabled: Boolean(state.batch),
     onclick: () => { state.repo = repo; render(); },
   }, name);
-  return h('main', { cls: 'sheet' },
+  return h('main', { cls: 'sheet', 'data-flip': 'sheet' },
     tokenCard(),
     pushCard(),
-    repos.length > 1 && h('div', { cls: 'pills', role: 'group', 'aria-label': 'Nach Repository filtern' },
+    repos.length > 1 && h('div', { cls: 'pills', 'data-flip': 'pills', role: 'group', 'aria-label': 'Nach Repository filtern' },
       pill(null, 'Alle Repos'), repos.map(([id, name]) => pill(id, name))),
     state.error && h('p', { cls: 'note bad' }, state.error),
     state.partial && h('p', { cls: 'note' }, 'Einige Repos konnte GitHub mit diesem Token nicht liefern. Die Liste ist vielleicht unvollständig.'),
     GROUPS.map(([key, name]) => {
       const prs = inGroup(key);
-      return prs.length > 0 && h('section', { cls: 'group', id: `g-${key}` },
+      return prs.length > 0 && h('section', { cls: 'group', id: `g-${key}`, 'data-flip': `g-${key}` },
         h('h2', {}, name, h('span', {}, ` ${prs.length}`)), h('ul', {}, prs.map(row)));
     }),
-    state.merged.length > 0 && !historyShown() && h('section', { cls: 'group' },
+    state.merged.length > 0 && !historyShown() && h('section', { cls: 'group', 'data-flip': 'merged' },
       h('h2', {}, 'Gerade gemergt', h('span', {}, ` ${state.merged.length}`)),
-      h('ul', {}, state.merged.map((pr) => h('li', { cls: 'row' },
+      h('ul', {}, state.merged.map((pr) => h('li', { cls: 'row', 'data-flip': `m-${pr.id}` },
         h('span', { cls: 'status merged' }, icon('merged')),
         h('a', { cls: 'main', href: pr.url, target: '_blank', rel: 'noopener' },
           h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
@@ -793,6 +797,7 @@ function render() {
   updateSettings?.();
   const key = document.activeElement?.dataset?.key;
   const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
+  const before = state.api && !document.getElementById('splash') && !app.classList.contains('login') && app.querySelector('.hero') ? snapshot(app) : null;
   app.classList.toggle('login', !state.api);
   if (!document.getElementById('splash')) app.classList.remove('arrive'); // sonst liefe die Bewegung noch einmal
   app.replaceChildren(...(state.api ? [...hero(), list()] : login()));
@@ -800,12 +805,14 @@ function render() {
   const pills = document.querySelector('.pills');
   if (pills) pills.scrollLeft = scroll;
   if (key) app.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+  if (before) play(app, before, (id) => !known.has(id));
+  known = new Set(state.prs?.map((pr) => pr.id));
 }
 
 // ---------- Aktuell bleiben, auch als installierte App ohne Neuladen-Knopf ----------
 let version = null;
 async function fingerprint() {
-  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'expiry.js', 'version.js', 'splash.js', 'styles.css'];
+  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'motion.js', 'expiry.js', 'version.js', 'splash.js', 'styles.css'];
   try {
     const tags = await Promise.all(files.map(async (f) => {
       const res = await fetch(f, { method: 'HEAD', cache: 'no-store' });

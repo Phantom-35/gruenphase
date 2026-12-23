@@ -134,6 +134,7 @@ export function classify(pr) {
 }
 
 export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
+  let expiry = null;
   async function graphql(query, variables) {
     let res;
     try {
@@ -149,6 +150,8 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
       throw new Error('GitHub ist nicht erreichbar. Prüf deine Internetverbindung.');
     }
     if (res.status === 401) throw new AuthError('GitHub akzeptiert den Token nicht. Er ist falsch oder abgelaufen.');
+    // Im Browser gibt GitHub diesen Header nicht frei, auf dem Server schon.
+    expiry = res.headers.get('github-authentication-token-expiration') ?? expiry;
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.data) {
       if (res.status === 403 || res.status === 429 || body?.errors?.[0]?.type === 'RATE_LIMITED') {
@@ -173,6 +176,8 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args)) {
   }
 
   return {
+    expiry: () => expiry,
+
     async login() {
       return (await graphql('query { viewer { login } }')).data.viewer.login;
     },

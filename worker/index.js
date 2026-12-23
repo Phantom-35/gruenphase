@@ -1,5 +1,6 @@
 // Server für Mitteilungen. Die App selbst kommt als statische Dateien aus public/.
 import { AuthError, createGitHub } from '../public/github.js';
+import { expiryText, parseExpiry, stage } from '../public/expiry.js';
 import { findNews, toMessages } from './notify.js';
 import { fromB64, sendPush, toB64, validSubscription, vapidPublicKey } from './webpush.js';
 
@@ -19,6 +20,13 @@ async function seal(env, login, token) {
 async function unseal(env, login, sealed) {
   const [iv, data] = sealed.split('.').map(fromB64);
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad(login) }, await tokenKey(env), data));
+}
+
+const reminderKey = (expires) => (stage(expires) ? `${expires}|${stage(expires)}` : null);
+// Nicht nachts wecken: Erinnerungen kommen nur zwischen 9 und 21 Uhr.
+function daytime(now = new Date()) {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Berlin' }).format(now));
+  return hour >= 9 && hour < 21;
 }
 
 async function sendAll(env, login, messages, endpoint = null) {
@@ -58,8 +66,11 @@ async function api(request, env, path) {
   if (!validSubscription(body?.subscription)) return json({ error: 'Dieses Gerät wird nicht unterstützt' }, 400);
 
   let login;
+  let expires;
   try {
-    login = await github(token).login();
+    const gh = github(token);
+    login = await gh.login();
+    expires = parseExpiry(gh.expiry());
   } catch (err) {
     return err instanceof AuthError ? json({ error: err.message }, 401) : json({ error: err.message }, 502);
   }
@@ -71,25 +82,30 @@ async function api(request, env, path) {
     return json({ ok: true });
   }
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO account (login, token) VALUES (?1, ?2) ON CONFLICT (login) DO UPDATE SET token = ?2').bind(login, await seal(env, login, token)),
+    env.DB.prepare('INSERT INTO account (login, token, expires, reminded) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (login) DO UPDATE SET token = ?2, expires = ?3, reminded = ?4')
+      // Wer die App gerade offen hat, sieht den Hinweis dort. Diese Stufe braucht dann keine Mitteilung mehr.
+      .bind(login, await seal(env, login, token), expires, reminderKey(expires)),
     env.DB.prepare('INSERT INTO device (endpoint, login, p256dh, auth) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (endpoint) DO UPDATE SET login = ?2, p256dh = ?3, auth = ?4').bind(endpoint, login, keys.p256dh, keys.auth),
   ]);
   if (body.hello) {
     const [outcome] = await sendAll(env, login, [{ title: 'Mitteilungen sind an', body: 'Du hörst von Grünphase, sobald ein Pull Request grün ist oder dich braucht.', tag: 'hello' }], endpoint);
     if (outcome !== 'ok') return json({ error: 'Der Push-Dienst hat die Testmitteilung nicht angenommen' }, 502);
   }
-  return json({ ok: true });
+  return json({ ok: true, expires });
 }
 
 export async function check(env) {
-  const account = await env.DB.prepare('SELECT login, token, seen FROM account WHERE login = ? COLLATE NOCASE').bind(env.ALLOWED_LOGIN).first();
+  const account = await env.DB.prepare('SELECT login, token, seen, expires, reminded FROM account WHERE login = ? COLLATE NOCASE').bind(env.ALLOWED_LOGIN).first();
   if (!account) return;
   let result;
+  let expires;
   try {
-    result = await github(await unseal(env, account.login, account.token)).list();
+    const gh = github(await unseal(env, account.login, account.token));
+    result = await gh.list();
+    expires = parseExpiry(gh.expiry());
   } catch (err) {
     if (!(err instanceof AuthError)) throw err;
-    await sendAll(env, account.login, [{ title: 'GitHub-Token abgelaufen', body: 'Öffne Grünphase und gib einen neuen Token ein, dann kommen wieder Mitteilungen.', tag: 'token' }]);
+    await sendAll(env, account.login, [{ title: 'GitHub-Token abgelaufen', body: 'Tippe hier und erstelle einen neuen, dann kommen wieder Mitteilungen.', tag: 'token', open: 'token' }]);
     // Nur löschen, wenn nicht gerade ein neuer Token eingetragen wurde.
     await env.DB.prepare('DELETE FROM account WHERE login = ? AND token = ?').bind(account.login, account.token).run();
     return;
@@ -100,7 +116,18 @@ export async function check(env) {
     console.log(JSON.stringify({ event: 'sent', news: news.length, outcomes }));
   }
   const next = JSON.stringify(seen);
+  let { reminded } = account;
+  const due = reminderKey(expires);
+  if (due && due !== reminded && daytime()) {
+    const outcomes = await sendAll(env, account.login, [{ title: expiryText(expires), body: 'Tippe hier, um einen neuen zu erstellen. Das dauert eine Minute.', tag: 'token', open: 'token' }]);
+    console.log(JSON.stringify({ event: 'token_reminder', outcomes }));
+    reminded = due;
+  }
   if (next !== account.seen) await env.DB.prepare('UPDATE account SET seen = ? WHERE login = ?').bind(next, account.login).run();
+  if (expires !== account.expires || reminded !== account.reminded) {
+    // Nur wenn inzwischen kein neuer Token eingetragen wurde, sonst gälte dessen Ablauf nicht mehr.
+    await env.DB.prepare('UPDATE account SET expires = ?, reminded = ? WHERE login = ? AND token = ?').bind(expires, reminded, account.login, account.token).run();
+  }
 }
 
 export default {

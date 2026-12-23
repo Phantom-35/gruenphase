@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { encrypt, fromB64, toB64, validSubscription, vapidHeader } from '../worker/webpush.js';
+import { expiryText, parseExpiry, stage } from '../public/expiry.js';
 import { findNews, toMessages } from '../worker/notify.js';
 
 const ec = (name, use) => ({ algo: { name, namedCurve: 'P-256' }, use });
@@ -77,4 +78,16 @@ test('Mehrere Ergebnisse kommen gebündelt', () => {
   const m = toMessages(news, ready);
   assert.deepEqual(m.map((x) => x.title), ['2 Pull Requests sind grün', 'r #1: Test fehlgeschlagen']);
   assert.equal(m[0].ready, 2);
+});
+
+test('Ablauf des Tokens: Datum, Stufen und Text', () => {
+  assert.equal(parseExpiry('2027-01-22 12:00:00 UTC'), '2027-01-22T12:00:00.000Z');
+  assert.equal(parseExpiry('2027-01-22 13:00:00 +0100'), '2027-01-22T12:00:00.000Z');
+  for (const bad of [null, '', 'morgen', '2027-99-22 12:00:00 UTC']) assert.equal(parseExpiry(bad), null);
+  const end = '2027-01-22T12:00:00.000Z';
+  const at = (d) => Date.parse(end) - d * 86400000;
+  assert.deepEqual([30, 7.1, 7, 3, 1, 0.1, -1].map((d) => stage(end, at(d))), [null, null, 7, 3, 1, 1, 1]);
+  assert.equal(stage(null), null);
+  assert.deepEqual([7, 1, 0.1, -1].map((d) => expiryText(end, at(d))), [
+    'Dein GitHub-Token läuft in 7 Tagen ab', 'Dein GitHub-Token läuft morgen ab', 'Dein GitHub-Token läuft heute ab', 'Dein GitHub-Token ist abgelaufen']);
 });

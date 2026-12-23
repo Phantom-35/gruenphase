@@ -115,6 +115,7 @@ a.main { color: inherit; text-decoration: none; display: block; }
 .pull { position: fixed; z-index: 3; top: calc(env(safe-area-inset-top) - 44px); left: 50%; width: 40px; height: 40px; border-radius: 50%; background: var(--raised); display: grid; place-items: center; opacity: 0; transform: translate(-50%, 0); pointer-events: none; }
 .pull.back { transition: transform .25s, opacity .25s; }
 .push-card { margin: 0 var(--pad) 18px; padding: 18px; border-radius: 18px; background: #161b22; }
+.push-card.warn { box-shadow: inset 4px 0 0 var(--amber); }
 .push-card h2 { font-size: 1.0625rem; margin-bottom: 4px; }
 .push-card p { color: var(--muted); font-size: .9375rem; }
 .push-card .err { color: var(--red); margin-top: 8px; }
@@ -144,6 +145,11 @@ dialog::backdrop { background: rgb(0 0 0 / .7); }
 dialog h2 { font-size: 1.25rem; margin-bottom: 8px; }
 dialog p { color: #c9d1d9; margin-bottom: 18px; }
 dialog .big + .big, dialog .err + .big { margin-top: 10px; }
+.big.link { display: grid; place-items: center; text-decoration: none; text-align: center; }
+dialog form { display: grid; gap: 10px; margin-top: 20px; }
+dialog form .big + .big, dialog form .err + .big { margin-top: 0; }
+dialog label { font-weight: 600; }
+dialog .field input { background: var(--panel); padding-right: 16px; }
 dialog p.err { color: var(--red); margin: 12px 0; }
 .big.dark { background: #3a434d; color: #fff; }
 .big.dark:hover:not(:disabled) { background: #48525d; }

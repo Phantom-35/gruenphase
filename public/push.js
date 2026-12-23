@@ -8,7 +8,9 @@ async function call(method, token, body) {
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   }).catch(() => { throw new Error('Der Server ist nicht erreichbar.'); });
-  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Der Server hat einen Fehler gemeldet.');
+  const answer = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(answer?.error ?? 'Der Server hat einen Fehler gemeldet.');
+  return answer;
 }
 
 export async function isOn() {
@@ -25,16 +27,16 @@ export async function turnOn(token) {
   const bytes = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
   try {
-    await call('POST', token, { subscription: sub.toJSON(), hello: true });
+    return await call('POST', token, { subscription: sub.toJSON(), hello: true });
   } catch (err) {
     await sub.unsubscribe();
     throw err;
   }
 }
 
-// Beim App-Start: hält Token und Gerät auf dem Server aktuell.
+// Beim App-Start: hält Token und Gerät auf dem Server aktuell und erfährt den Ablauf des Tokens.
 export async function sync(token) {
-  if (await isOn()) await call('POST', token, { subscription: (await current()).toJSON() });
+  return (await isOn()) ? call('POST', token, { subscription: (await current()).toJSON() }) : null;
 }
 
 export async function turnOff(token) {

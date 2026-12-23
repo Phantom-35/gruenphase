@@ -1,6 +1,6 @@
 // Hält nur die App selbst vor, nie Daten von GitHub. Netz zuerst, damit Updates sofort ankommen.
-const CACHE = 'gruenphase-3';
-const FILES = ['./', 'styles.css', 'app.js', 'github.js', 'demo.js', 'push.js', 'icons/logo.svg', 'manifest.webmanifest', 'icons/icon-192.png'];
+const CACHE = 'gruenphase-4';
+const FILES = ['./', 'styles.css', 'app.js', 'github.js', 'demo.js', 'push.js', 'expiry.js', 'icons/logo.svg', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
@@ -31,7 +31,7 @@ self.addEventListener('push', (e) => {
     : (m.ready ? navigator.setAppBadge(m.ready) : navigator.clearAppBadge());
   e.waitUntil(Promise.all([
     self.registration.showNotification(m.title ?? 'Grünphase', {
-      body: m.body ?? 'Es gibt Neues bei deinen Pull Requests.', tag: m.tag, renotify: Boolean(m.tag), icon: 'icons/icon-192.png', badge: 'icons/badge.png', lang: 'de',
+      body: m.body ?? 'Es gibt Neues bei deinen Pull Requests.', tag: m.tag, renotify: Boolean(m.tag), icon: 'icons/icon-192.png', badge: 'icons/badge.png', lang: 'de', data: m.open ?? null,
     }),
     Promise.resolve(badge).catch(() => {}),
     self.clients.matchAll({ type: 'window' }).then((all) => all.forEach((c) => c.postMessage('refresh'))),
@@ -39,5 +39,10 @@ self.addEventListener('push', (e) => {
 });
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((all) => (all[0] ? all[0].focus() : self.clients.openWindow('./'))));
+  const token = e.notification.data === 'token';
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((all) => {
+    if (!all[0]) return self.clients.openWindow(token ? './#token' : './');
+    if (token) all[0].postMessage('token');
+    return all[0].focus();
+  }));
 });

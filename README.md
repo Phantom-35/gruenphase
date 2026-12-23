@@ -14,6 +14,9 @@ Kein Build, keine Abhängigkeiten.
 Gemergt wird mit der Methode, die im Repo voreingestellt ist. Direkt vor jedem Merge
 wird der PR neu geprüft: gleicher Commit, Tests grün, kein Konflikt.
 
+Läuft der Token ab, erinnert der Server 7, 3 und 1 Tag vorher per Mitteilung, die App zeigt
+einen Hinweis. Das Datum kennt nur der Server, deshalb geht das nur mit eingeschalteten Mitteilungen.
+
 ## Veröffentlichen
 
     npm run deploy

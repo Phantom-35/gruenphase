@@ -1,10 +1,11 @@
 import { AuthError, classify, createGitHub, mergeOne } from './github.js';
 import { createDemo } from './demo.js';
+import { RENEW_URL, expiryText, stage } from './expiry.js';
 import * as push from './push.js';
 
 const TOKEN_KEY = 'gruenphase.token';
 const LATER_KEY = 'gruenphase.push-spaeter';
-const TOKEN_URL = 'https://github.com/settings/tokens/new?scopes=repo&description=Gruenphase';
+const EXPIRES_KEY = 'gruenphase.ablauf';
 const GROUPS = [
   ['ready', 'Bereit'],
   ['running', 'Tests laufen'],
@@ -19,7 +20,7 @@ const live = document.getElementById('live');
 const state = {
   api: null, demo: false, user: null, prs: null, partial: false, error: null, loginError: null,
   repo: null, open: new Set(), failed: new Map(), merging: new Set(), merged: [], batch: null, loading: false, updated: null,
-  token: null, push: null, pushBusy: false, pushError: null,
+  token: null, push: null, pushBusy: false, pushError: null, expires: null,
 };
 let timer = 0;
 let session = 0;
@@ -155,13 +156,20 @@ function updateBadge() {
   (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
 }
 
+function learnExpiry(answer) {
+  if (!answer || !('expires' in answer)) return;
+  state.expires = answer.expires;
+  if (answer.expires) localStorage.setItem(EXPIRES_KEY, answer.expires);
+  else localStorage.removeItem(EXPIRES_KEY);
+}
+
 async function setPush(on) {
   if (state.pushBusy) return;
   state.pushBusy = true;
   state.pushError = null;
   render();
   try {
-    await (on ? push.turnOn(state.token) : push.turnOff(state.token));
+    learnExpiry(on ? await push.turnOn(state.token) : await push.turnOff(state.token));
   } catch (err) {
     state.pushError = err.message;
   }
@@ -173,15 +181,16 @@ async function setPush(on) {
 function connect(token) {
   start(createGitHub(token));
   state.token = token;
+  state.expires = localStorage.getItem(EXPIRES_KEY);
   const mine = session;
   push.isOn().then((on) => { if (mine === session) { state.push = on; render(); } }).catch(() => {});
-  push.sync(token).catch(() => {});
+  push.sync(token).then((answer) => { if (answer && mine === session) { learnExpiry(answer); render(); } }).catch(() => {});
 }
 
 function start(api, demo = false) {
   session++;
   Object.assign(state, {
-    api, demo, token: null, push: null, pushError: null, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
+    api, demo, token: null, push: null, pushError: null, expires: null, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
     open: new Set(), failed: new Map(), merging: new Set(), merged: [],
   });
   refresh();
@@ -191,9 +200,10 @@ function logout(message = null) {
   clearTimeout(timer);
   if (!state.demo) {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(EXPIRES_KEY);
     navigator.clearAppBadge?.().catch(() => {});
   }
-  Object.assign(state, { api: null, token: null, push: null, prs: null, user: null, loginError: message, loading: false, batch: null, merging: new Set() });
+  Object.assign(state, { api: null, token: null, push: null, expires: null, prs: null, user: null, loginError: message, loading: false, batch: null, merging: new Set() });
   render();
 }
 
@@ -299,6 +309,52 @@ function pushCard() {
       h('button', { cls: 'merge quiet', onclick: () => { localStorage.setItem(LATER_KEY, '1'); render(); } }, 'Nicht jetzt')));
 }
 
+function tokenCard() {
+  if (!stage(state.expires)) return null;
+  return h('section', { cls: 'push-card warn', role: 'alert' },
+    h('h2', {}, expiryText(state.expires)),
+    h('p', {}, 'Ohne neuen Token siehst du keine Pull Requests mehr und bekommst keine Mitteilungen.'),
+    h('div', { cls: 'actions' }, h('button', { cls: 'merge', 'data-key': 'renew', onclick: renewDialog }, 'Token erneuern')));
+}
+
+// Neuen Token einsetzen, ohne sich abzumelden. Mitteilungen laufen dabei weiter.
+function renewDialog() {
+  if (!state.api || state.demo || document.querySelector('dialog')) return;
+  const input = h('input', { id: 'renew', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'ghp_…', required: true });
+  const error = h('p', { cls: 'err', role: 'alert', hidden: true });
+  const save = h('button', { cls: 'big', type: 'submit' }, 'Token einsetzen');
+  const submit = async (e) => {
+    e.preventDefault();
+    const token = input.value.trim();
+    error.hidden = true;
+    save.disabled = true;
+    try {
+      if (!/^[\w-]+$/.test(token)) throw new Error('Das ist kein GitHub-Token.');
+      if (token === state.token) throw new Error('Das ist noch der alte Token.');
+      const login = await createGitHub(token).login();
+      if (state.user && login !== state.user.login) throw new Error(`Dieser Token gehört zu ${login}, nicht zu ${state.user.login}.`);
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.removeItem(EXPIRES_KEY);
+      dialog.close();
+      connect(token);
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+      save.disabled = false;
+    }
+  };
+  const dialog = h('dialog', { 'aria-labelledby': 'dlg' },
+    h('h2', { id: 'dlg' }, 'Token erneuern'),
+    h('p', {}, 'Wähl bei GitHub ein Ablaufdatum, klick unten auf „Generate token“ und kopier den neuen Token.'),
+    h('a', { cls: 'big link', href: RENEW_URL, target: '_blank', rel: 'noopener' }, 'Bei GitHub erstellen'),
+    h('form', { onsubmit: submit },
+      h('label', { for: 'renew' }, 'Neuer Token'), h('div', { cls: 'field' }, input), error, save,
+      h('button', { cls: 'big dark', type: 'button', onclick: () => dialog.close() }, 'Abbrechen')));
+  dialog.addEventListener('close', () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 function list() {
   const repos = [...new Map((state.prs ?? []).map((p) => [p.repo, p.repoName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
   const pill = (repo, name) => h('button', {
@@ -306,6 +362,7 @@ function list() {
     onclick: () => { state.repo = repo; render(); },
   }, name);
   return h('main', { cls: 'sheet' },
+    tokenCard(),
     pushCard(),
     repos.length > 1 && h('div', { cls: 'pills', role: 'group', 'aria-label': 'Nach Repository filtern' },
       pill(null, 'Alle Repos'), repos.map(([id, name]) => pill(id, name))),
@@ -358,7 +415,7 @@ function login() {
     h('main', { cls: 'sheet' },
       installHint(),
       h('ol', { cls: 'steps' },
-        h('li', {}, h('a', { href: TOKEN_URL, target: '_blank', rel: 'noopener' }, 'Token bei GitHub erstellen'), '. Das Recht „repo“ ist schon angehakt.'),
+        h('li', {}, h('a', { href: RENEW_URL, target: '_blank', rel: 'noopener' }, 'Token bei GitHub erstellen'), '. Das Recht „repo“ ist schon angehakt.'),
         h('li', {}, 'Ablaufdatum wählen und den Token kopieren.'),
         h('li', {}, 'Hier einfügen.')),
       h('form', { onsubmit: submit },
@@ -377,9 +434,11 @@ function accountDialog() {
   dialog.append(...[
     h('h2', { id: 'dlg' }, state.user?.login ?? 'Konto'),
     h('p', {}, state.demo ? 'Du siehst Beispieldaten. Hier wird nichts wirklich gemergt.' : 'Abmelden löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.'),
+    state.expires && h('p', {}, `Dein Token gilt bis ${new Date(state.expires).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })}.`),
     !state.demo && h('p', {}, state.push ? 'Mitteilungen sind auf diesem Gerät an.' : push.supported() ? PUSH_INFO : 'Mitteilungen gehen nur in der installierten App. Auf dem iPhone brauchst du iOS 16.4 oder neuer.'),
     !state.demo && push.supported() && h('button', { cls: 'big', onclick: () => { dialog.close(); setPush(!state.push).then(() => { if (state.pushError) accountDialog(); }); } }, state.push ? 'Mitteilungen ausschalten' : 'Mitteilungen einschalten'),
     state.pushError && h('p', { cls: 'err', role: 'alert' }, state.pushError),
+    !state.demo && h('button', { cls: 'big dark', onclick: () => { dialog.addEventListener('close', () => setTimeout(renewDialog)); dialog.close(); } }, 'Token erneuern'),
     h('button', { cls: 'big dark', onclick: () => dialog.close() }, 'Schließen'),
     h('button', { cls: 'big dark', onclick: async () => { dialog.close(); const { token } = state; logout(); if (token) await push.turnOff(token).catch(() => {}); } }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
   ].filter(Boolean));
@@ -402,7 +461,7 @@ function render() {
 // ---------- Aktuell bleiben, auch als installierte App ohne Neuladen-Knopf ----------
 let version = null;
 async function fingerprint() {
-  const files = ['./', 'app.js', 'github.js', 'push.js', 'styles.css'];
+  const files = ['./', 'app.js', 'github.js', 'push.js', 'expiry.js', 'styles.css'];
   try {
     const tags = await Promise.all(files.map(async (f) => {
       const res = await fetch(f, { method: 'HEAD', cache: 'no-store' });
@@ -457,11 +516,15 @@ if (window.top !== window.self) {
   window.addEventListener('online', wake);
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
-    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'refresh') refresh(); });
+    navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'refresh') refresh(); if (e.data === 'token') renewDialog(); });
   }
   pullToRefresh();
   fingerprint().then((f) => { version = f; });
   const saved = localStorage.getItem(TOKEN_KEY);
   if (saved) connect(saved);
   else render();
+  if (location.hash === '#token') {
+    history.replaceState(null, '', './');
+    renewDialog();
+  }
 }

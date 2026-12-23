@@ -24,6 +24,12 @@ test('Empfehlung passt zur Ursache', () => {
   assert.equal(advise(pull('FAILURE', { isCrossRepository: true })).primary, null);
 });
 
+test('Veralteter Branch: selbst aktualisieren, auch ohne Claude', () => {
+  const old = pull('SUCCESS', { mergeStateStatus: 'BEHIND' });
+  assert.deepEqual([advise(old).primary, advise(old).others], ['update', ['claude', 'close']]);
+  assert.equal(advise(old, false).primary, 'update');
+});
+
 test('Claude lässt sich abschalten', () => {
   const { text, primary, others } = advise(pull(), false);
   assert.equal(primary, 'rerun');

@@ -1,6 +1,7 @@
-import { AuthError, HISTORY_MAX, classify, closeOne, createGitHub, mergeOne, rerunFailed } from './github.js';
+import { AuthError, HISTORY_MAX, classify, closeOne, createGitHub, mergeOne, rerunFailed, updateOne } from './github.js';
 import { advise, claudePrompt, claudeUrl } from './advice.js';
 import { createDemo } from './demo.js';
+import { parsePatch } from './diff.js';
 import { RENEW_URL, expiryText, stage } from './expiry.js';
 import { play, snapshot } from './motion.js';
 import * as push from './push.js';
@@ -11,6 +12,8 @@ const TOKEN_KEY = 'gruenphase.token';
 const LATER_KEY = 'gruenphase.push-spaeter';
 const EXPIRES_KEY = 'gruenphase.ablauf';
 const CLAUDE_OFF_KEY = 'gruenphase.claude-aus';
+const BRANCH_KEEP_KEY = 'gruenphase.branch-behalten';
+const HIDDEN_KEY = 'gruenphase.ausgeblendet';
 const GROUPS = [
   ['ready', 'Bereit'],
   ['running', 'Tests laufen'],
@@ -27,6 +30,7 @@ const state = {
   repo: null, open: new Set(), failed: new Map(), merging: new Set(), merged: [], batch: null, loading: false, updated: null,
   token: null, push: null, pushBusy: false, pushError: null, expires: null,
   acting: new Map(), history: null, historyOpen: null, historyError: null,
+  repos: [], hidden: new Set(), hiddenError: null, waiting: new Map(),
 };
 let timer = 0;
 let session = 0;
@@ -133,11 +137,11 @@ async function refresh({ quick = false } = {}) {
   try {
     const answer = quick ? await state.api.peek(state.prs.map((p) => p.id)) : await state.api.list();
     if (mine !== session || stale()) return;
-    const { prs } = answer;
+    const prs = answer.prs.filter((p) => !state.hidden.has(p.repo));
     if (!quick) lastFull = Date.now();
     const ids = (all) => all.map((p) => p.id).sort().join();
     const changed = state.prs && ids(state.prs) !== ids(prs);
-    Object.assign(state, answer, { error: null, updated: new Date() });
+    Object.assign(state, answer, { prs, error: null, updated: new Date() });
     if (changed && !state.acting.size && historyShown()) loadHistory();
     for (const [id, f] of state.failed) {
       const pr = prs.find((p) => p.id === id);
@@ -160,6 +164,8 @@ async function refresh({ quick = false } = {}) {
     const sub = app.querySelector('.hero .sub');
     if (sub) sub.textContent = sub.textContent.replace(/Stand \d\d:\d\d/, `Stand ${clock()}`);
   }
+  // Der Server mergt Vorgemerktes selbst oder gibt es auf. Einmal pro Minute nachfragen reicht.
+  if (state.waiting.size && Date.now() - waitingAt > 60000) loadWaiting();
   schedule();
 }
 
@@ -181,6 +187,7 @@ async function merge(prs, options = {}) {
   const mine = session;
   const { api } = state;
   const done = [];
+  const notes = [];
   let reason = null;
   let stop = null;
   state.batch = { index: 0, total: prs.length };
@@ -196,6 +203,8 @@ async function merge(prs, options = {}) {
         state.prs = state.prs.filter((p) => p.id !== pr.id);
         state.merged.unshift(pr);
       }
+      // Der Merge ist durch. Bleibt der Branch stehen, ist das nur einen Hinweis wert.
+      if (cleanupOn()) await api.removeBranch(pr).catch(() => notes.push(`Der Branch ${pr.branch} ließ sich nicht löschen.`));
     } catch (err) {
       if (err instanceof AuthError) stop = err;
       else state.failed.set(pr.id, { text: err.message, oid: pr.headOid });
@@ -212,7 +221,7 @@ async function merge(prs, options = {}) {
   if (!done.length) showResult('bad', 'problem', 'Nicht gemergt', [left > 1 ? `${left} Pull Requests sind noch offen. Der Grund steht jeweils dabei.` : reason]);
   else {
     showResult('merged', 'merged', prs.length === 1 ? 'Erfolgreich gemergt' : left ? `${done.length} von ${prs.length} gemergt` : `${plural(done.length)} gemergt`,
-      [...(left ? [`${left} ${left === 1 ? 'ist' : 'sind'} noch offen. Der Grund steht jeweils dabei.`] : []), ...done.map(label)]);
+      [...(left ? [`${left} ${left === 1 ? 'ist' : 'sind'} noch offen. Der Grund steht jeweils dabei.`] : []), ...notes, ...done.map(label)]);
   }
   render();
   state.loading = false;
@@ -249,13 +258,14 @@ async function act(pr, doing, done, run) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Ist nichts offen, zeigt die Seite den Verlauf von selbst. Sonst entscheidet der Klick.
 const historyShown = () => state.historyOpen ?? state.prs?.length === 0;
+const cleanupOn = () => !localStorage.getItem(BRANCH_KEEP_KEY);
 const claudeOn = () => !localStorage.getItem(CLAUDE_OFF_KEY);
 
 async function loadHistory() {
   const mine = session;
   state.historyError = null;
   try {
-    const history = await state.api.history();
+    const history = await state.api.history(state.hidden);
     if (mine === session) state.history = history;
   } catch (err) {
     if (mine !== session) return;
@@ -279,19 +289,70 @@ function learnExpiry(answer) {
   else localStorage.removeItem(EXPIRES_KEY);
 }
 
+// ---------- Mergen, sobald grün: vorgemerkt wird hier, gemergt wird vom Server ----------
+let waitingAt = 0;
+const waits = (pr) => state.waiting.get(pr.id) === pr.headOid;
+async function loadWaiting() {
+  if (!state.api || state.acting.size) return;
+  const mine = session;
+  waitingAt = Date.now();
+  try {
+    const list = state.demo ? state.api.waiting() : state.push ? await push.waiting(state.token) : [];
+    if (mine !== session || state.acting.size) return;
+    const before = JSON.stringify([...state.waiting]);
+    state.waiting = new Map(list.map((w) => [w.id, w.oid]));
+    if (JSON.stringify([...state.waiting]) !== before) render();
+  } catch { /* Beim nächsten Mal wieder. Bis dahin gilt der letzte bekannte Stand. */ }
+}
+
+function setWaiting(pr, on) {
+  if (on && !state.demo && !state.push) return askServer(pr);
+  return act(pr, on ? 'Wird vorgemerkt …' : 'Wird abgebrochen …',
+    on ? ['running', 'merged', 'Wird gemergt, sobald grün'] : ['closed', 'close', 'Merge abgebrochen'], async (api) => {
+      if (state.demo) api.setWaiting(pr, on);
+      else await push.setWaiting(state.token, pr, on, cleanupOn());
+      on ? state.waiting.set(pr.id, pr.headOid) : state.waiting.delete(pr.id);
+      waitingAt = Date.now();
+    });
+}
+
+// ---------- Ausgeblendete Repos, je Gerät ----------
+let syncing = Promise.resolve();
+function setHidden(repo, hide) {
+  hide ? state.hidden.add(repo) : state.hidden.delete(repo);
+  state.hiddenError = null;
+  state.prs = (state.prs ?? []).filter((p) => !state.hidden.has(p.repo));
+  if (state.repo && !state.prs.some((p) => p.repo === state.repo)) state.repo = null;
+  lastFull = 0;
+  updateBadge();
+  render();
+  refresh();
+  if (state.history) loadHistory();
+  if (state.demo) return;
+  localStorage.setItem(HIDDEN_KEY, JSON.stringify([...state.hidden]));
+  // Nacheinander, damit am Ende der letzte Stand auf dem Server steht.
+  const mine = session;
+  syncing = syncing.then(() => push.sync(state.token, [...state.hidden])).catch(() => {
+    if (mine !== session) return;
+    state.hiddenError = 'Der Server ist nicht erreichbar. Mitteilungen richten sich erst danach, wenn du die App das nächste Mal öffnest.';
+    updateSettings?.();
+  });
+}
+
 async function setPush(on) {
   if (state.pushBusy) return;
   state.pushBusy = true;
   state.pushError = null;
   render();
   try {
-    learnExpiry(on ? await push.turnOn(state.token) : await push.turnOff(state.token));
+    learnExpiry(on ? await push.turnOn(state.token, [...state.hidden]) : await push.turnOff(state.token));
   } catch (err) {
     state.pushError = err.message;
   }
   state.push = await push.isOn();
   state.pushBusy = false;
   render();
+  loadWaiting();
   if (!state.pushError && !updateSettings) showResult('ready', 'ready', state.push ? 'Mitteilungen sind an' : 'Mitteilungen sind aus');
 }
 
@@ -300,12 +361,14 @@ const RETRIES = [2000, 5000];
 
 function connect(token, retries = []) {
   const isOn = push.isOn();
-  start(createGitHub(token, undefined, retries), false, isOn);
+  // Schon vor dem ersten Laden, sonst blitzen ausgeblendete Repos kurz auf.
+  const hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? '[]'));
+  start(createGitHub(token, undefined, retries), false, isOn, hidden);
   state.token = token;
   state.expires = localStorage.getItem(EXPIRES_KEY);
   const mine = session;
-  isOn.then((on) => { if (mine === session) { state.push = on; render(); } }).catch(() => {});
-  push.sync(token).then((answer) => { if (answer && mine === session) { learnExpiry(answer); render(); } }).catch(() => {});
+  isOn.then((on) => { if (mine === session) { state.push = on; render(); loadWaiting(); } }).catch(() => {});
+  push.sync(token, [...state.hidden]).then((answer) => { if (answer && mine === session) { learnExpiry(answer); render(); } }).catch(() => {});
 }
 
 // Holt das Profilbild vorab, damit es nicht erst in der fertigen App auftaucht.
@@ -316,12 +379,13 @@ async function loadAvatar() {
   await Promise.race([img.decode().catch(() => {}), sleep(1500)]);
 }
 
-function start(api, demo = false, isOn = null) {
+function start(api, demo = false, isOn = null, hidden = new Set()) {
   session++;
   Object.assign(state, {
     api, demo, token: null, push: null, pushError: null, expires: null, user: null, prs: null, error: null, loginError: null, repo: null, loading: false, batch: null, updated: null,
     open: new Set(), failed: new Map(), merging: new Set(), merged: [],
     acting: new Map(), history: null, historyOpen: null, historyError: null,
+    repos: [], hidden, hiddenError: null, waiting: new Map(),
   });
   // Alles gleichzeitig laden und erst dann die App zeigen.
   const prs = refresh().then(loadAvatar);
@@ -349,6 +413,7 @@ function logout(message = null) {
 // Von Hand abmelden: Der Server soll den Token ebenfalls vergessen.
 async function signOut() {
   const { token } = state;
+  if (!state.demo) localStorage.removeItem(HIDDEN_KEY);
   logout();
   if (!token) return;
   try {
@@ -471,6 +536,21 @@ const askRerun = (pr) => ask(pr, {
   await sleep(state.demo ? 0 : 4000); // GitHub meldet den neuen Lauf erst nach ein paar Sekunden.
 }));
 
+// Der Server kann nur mergen, wenn er den Token hat, und den hat er nur mit Mitteilungen.
+const askServer = (pr) => (push.supported() ? ask(pr, {
+  title: 'Dafür braucht es Mitteilungen', yes: 'Einschalten und vormerken',
+  text: `Dein Server übernimmt den Merge, auch wenn die App zu ist, und sagt dir Bescheid. ${PUSH_INFO}`,
+}, async () => {
+  await setPush(true);
+  if (state.push) setWaiting(pr, true);
+  else showResult('bad', 'problem', 'Nicht vorgemerkt', [state.pushError ?? 'Mitteilungen ließen sich nicht einschalten.']);
+}) : showResult('bad', 'problem', 'Geht hier nicht', ['Das geht nur in der installierten App. Auf dem iPhone brauchst du iOS 16.4 oder neuer.']));
+
+const updateBranch = (pr) => act(pr, 'Branch wird aktualisiert …', ['running', 'refresh', 'Branch aktualisiert'], async (api) => {
+  await updateOne(api, pr);
+  await sleep(state.demo ? 0 : 3000); // GitHub legt den neuen Commit erst nach einem Moment an.
+});
+
 const askForce = (pr) => ask(pr, {
   title: 'Ohne fertige Tests mergen?', yes: 'Trotzdem mergen', danger: true,
   text: `${classify(pr).text}. Ob der Rest grün wird, weiß noch niemand. Das lässt sich nicht einfach zurücknehmen.`,
@@ -508,6 +588,8 @@ function claudeDialog(pr) {
 const ACTIONS = {
   claude: ['An Claude senden', claudeDialog, 'spark'],
   rerun: ['Tests neu starten', askRerun, 'refresh'],
+  update: ['Branch aktualisieren', updateBranch, 'refresh'],
+  changes: ['Änderungen ansehen', changesPage, 'eye'],
   force: ['Trotzdem mergen', askForce, 'merged'],
   close: ['Schließen', askClose, 'close'],
 };
@@ -534,6 +616,7 @@ function row(pr) {
   const canMerge = group === 'ready' || group === 'untested';
   const tip = advise(pr, claudeOn());
   const acting = state.acting.get(pr.id);
+  const canWait = group === 'running' && !state.batch;
   const li = h('li', { cls: `row pr${open ? ' open' : ''}`, 'data-flip': `p-${pr.id}` },
     h('span', { cls: `status ${group}` }, group === 'running' ? progressRing(pr) : icon(group)),
     h('button', { cls: 'main', 'data-key': `row-${pr.id}`, 'aria-expanded': String(open), onclick: toggle },
@@ -543,9 +626,14 @@ function row(pr) {
     canMerge ? h('button', {
       cls: `merge${group === 'untested' ? ' quiet' : ''}`, 'data-key': `merge-${pr.id}`, disabled: Boolean(state.batch) || Boolean(acting),
       'aria-label': `${pr.repoName} #${pr.number} mergen`, onclick: () => merge([pr], { allowUntested: group === 'untested' }),
-    }, busy ? 'Läuft …' : 'Mergen') : h('span'),
+    }, busy ? 'Läuft …' : 'Mergen') : canWait ? h('button', {
+      cls: 'merge quiet', 'data-key': `wait-${pr.id}`, disabled: Boolean(acting),
+      'aria-label': waits(pr) ? `Merge von ${pr.repoName} #${pr.number} abbrechen` : `${pr.repoName} #${pr.number} mergen, sobald alles grün ist`,
+      onclick: () => setWaiting(pr, !waits(pr)),
+    }, waits(pr) ? 'Abbrechen' : 'Sobald grün') : h('span'),
     fail && h('p', { cls: 'fail', role: 'alert' }, fail.text),
     acting ? h('p', { cls: 'tip-line' }, acting)
+      : waits(pr) && (group === 'running' || group === 'ready') ? h('p', { cls: 'tip-line soon' }, icon('merged'), group === 'ready' ? 'Dein Server mergt ihn gleich.' : 'Wird gemergt, sobald alles grün ist.')
       : group === 'problem' && h('div', { cls: 'tip-line' }, h('p', {}, tip.text), tip.primary && actionButton(pr, tip.primary)),
     h('div', { cls: 'fold', inert: !open }, h('div', { cls: 'more' },
       group !== 'problem' && h('p', { cls: 'say' }, tip.text),
@@ -554,12 +642,12 @@ function row(pr) {
       pr.checks.length > 0 && h('ul', {}, pr.checks.map((c) => h('li', {},
         h('span', { cls: c.state }, icon(c.state)),
         /^https:\/\//.test(c.url ?? '') ? h('a', { href: c.url, target: '_blank', rel: 'noopener' }, c.name) : c.name))),
-      h('div', { cls: 'actions' }, tip.others.map((key) => actionButton(pr, key)),
+      h('div', { cls: 'actions' }, actionButton(pr, 'changes'), tip.others.map((key) => actionButton(pr, key)),
         h('a', { cls: 'merge act', href: pr.url, target: '_blank', rel: 'noopener', 'aria-label': 'Auf GitHub öffnen' }, icon('out'), 'GitHub')))));
   return li;
 }
 
-const PUSH_INFO = 'Für Mitteilungen liegt dein Token verschlüsselt auf deinem Cloudflare-Server, der jede Minute nachsieht. Beim Ausschalten wird er dort gelöscht.';
+const PUSH_INFO = 'Für Mitteilungen liegt dein Token verschlüsselt auf deinem Cloudflare-Server, der jede Minute nachsieht. Er mergt nur, was du selbst mit „Sobald grün“ vormerkst. Beim Ausschalten wird er dort gelöscht.';
 
 function pushCard() {
   if (state.demo || !push.supported() || state.push !== false || Notification.permission === 'denied' || localStorage.getItem(LATER_KEY)) return null;
@@ -714,6 +802,7 @@ function list() {
           h('span', { cls: 'title' }, pr.title)))))),
     state.prs === null && !state.error && h('div', { cls: 'loading', 'aria-hidden': 'true' }, [1, 2, 3].map(() => h('div'))),
     historySection(),
+    state.hidden.size > 0 && state.prs && h('p', { cls: 'version', 'data-flip': 'hidden' }, `${state.hidden.size} ${state.hidden.size === 1 ? 'Repo ist' : 'Repos sind'} ausgeblendet. Ändern kannst du das in den Einstellungen.`),
     versionLine());
 }
 
@@ -766,14 +855,68 @@ function login() {
   ];
 }
 
-// Einstellungen: am Handy eine ganze Seite, am PC eine Spalte rechts.
-let updateSettings = null;
-function settingsPage() {
-  if (document.querySelector('dialog')) return;
+// Am Handy eine ganze Seite, am PC eine Spalte rechts. Schließt per X, Esc oder Klick daneben.
+function openPage(cls, closed, build) {
   const leave = () => {
     dialog.classList.add('out');
     setTimeout(() => dialog.close(), 260);
   };
+  const dialog = h('dialog', { cls: `settings ${cls}`, 'aria-labelledby': 'dlg' }, ...build(leave));
+  dialog.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
+  dialog.addEventListener('click', (e) => { if (e.target === dialog && e.clientX < dialog.getBoundingClientRect().left) leave(); });
+  dialog.addEventListener('close', () => { dialog.remove(); closed(); });
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+const pageBar = (title, leave) => h('div', { cls: 'bar' }, h('span', { cls: 'name' }, title),
+  h('button', { cls: 'icon-btn', 'aria-label': 'Schließen', onclick: leave }, icon('close')));
+
+const STATUS = { added: 'neu', removed: 'gelöscht', renamed: 'umbenannt', copied: 'kopiert' };
+const LINES_MAX = 1500;
+const SIGN = { add: '+', del: '−', same: '' };
+
+// Was der Pull Request ändert. Zeilen entstehen erst beim Aufklappen, damit große Änderungen das Handy nicht bremsen.
+async function changesPage(pr) {
+  if (document.querySelector('dialog')) return;
+  const body = h('div', { cls: 'files' }, h('div', { cls: 'loading', 'aria-hidden': 'true' }, [1, 2, 3].map(() => h('div'))));
+  const dialog = openPage('changes', () => app.querySelector(`[data-key="${CSS.escape(`changes-${pr.id}`)}"]`)?.focus({ preventScroll: true }), (leave) => [
+    h('header', {}, pageBar('Änderungen', leave),
+      h('h1', { id: 'dlg' }, pr.title),
+      h('p', {}, `${pr.repoName} #${pr.number}, ${pr.files} ${pr.files === 1 ? 'Datei' : 'Dateien'}, +${pr.additions} −${pr.deletions}`)),
+    h('div', { cls: 'page' }, body)]);
+
+  const code = (file) => {
+    if (file.patch === null) return h('p', { cls: 'hint' }, file.status === 'renamed' ? `Hieß vorher ${file.before}.` : 'Kein Text oder zu groß. Sieh sie dir auf GitHub an.');
+    const lines = parsePatch(file.patch).filter((l, i) => i > 0 || l.text);
+    return [h('div', { cls: 'code' }, lines.slice(0, LINES_MAX).map((l) => h('div', { cls: l.kind },
+      h('span', { cls: 'no' }, l.number ?? ''), h('span', { cls: 'sign' }, SIGN[l.kind] ?? ''), h('span', { cls: 'text' }, l.text)))),
+    lines.length > LINES_MAX && h('p', { cls: 'hint' }, `Noch ${lines.length - LINES_MAX} Zeilen, die stehen auf GitHub.`)].filter(Boolean);
+  };
+  const box = (file, open) => {
+    const details = h('details', {}, h('summary', {},
+      h('span', { cls: 'file' }, file.name, STATUS[file.status] && h('em', {}, ` ${STATUS[file.status]}`)),
+      h('span', { cls: 'count' }, file.additions > 0 && h('b', { cls: 'plus' }, `+${file.additions}`), file.deletions > 0 && h('b', { cls: 'minus' }, `−${file.deletions}`)),
+      icon('down')));
+    details.addEventListener('toggle', () => { if (details.open && details.childElementCount === 1) details.append(...[code(file)].flat()); });
+    details.open = open;
+    return details;
+  };
+  try {
+    const files = await state.api.files(pr);
+    let shownLines = 0;
+    body.replaceChildren(...files.map((f) => box(f, (shownLines += f.additions + f.deletions) <= 200)),
+      files.length < pr.files ? h('p', { cls: 'hint' }, `Hier stehen ${files.length} von ${pr.files} Dateien.`) : '',
+      h('a', { cls: 'merge quiet', href: `${pr.url}/files`, target: '_blank', rel: 'noopener' }, 'Auf GitHub ansehen'));
+  } catch (err) {
+    if (err instanceof AuthError) return dialog.isConnected && logout(err.message);
+    body.replaceChildren(h('p', { cls: 'err', role: 'alert' }, err.message));
+  }
+}
+
+let updateSettings = null;
+function settingsPage() {
+  if (document.querySelector('dialog')) return;
   const toggle = (props, title, text) => {
     const id = `s-${props['data-key']}`;
     return h('label', { cls: 'option' },
@@ -793,10 +936,19 @@ function settingsPage() {
   const until = h('b');
   const left = h('span');
 
-  const dialog = h('dialog', { cls: 'settings', 'aria-labelledby': 'dlg' },
-    h('header', {},
-      h('div', { cls: 'bar' }, h('span', { cls: 'name' }, 'Einstellungen'),
-        h('button', { cls: 'icon-btn', 'aria-label': 'Schließen', onclick: leave }, icon('close'))),
+  const hiddenCount = h('span');
+  const hiddenError = h('p', { cls: 'err', role: 'alert' });
+  const known = [...new Set([...state.repos, ...state.hidden])].sort((a, b) => a.localeCompare(b));
+  const names = known.map((r) => r.split('/')[1]);
+  const repoRow = (repo, i) => h('label', { cls: 'option' },
+    h('span', {}, h('b', {}, names[i]), names.indexOf(names[i]) !== names.lastIndexOf(names[i]) && h('span', {}, repo.split('/')[0])),
+    h('input', { type: 'checkbox', role: 'switch', checked: !state.hidden.has(repo), onchange: (e) => setHidden(repo, !e.target.checked) }));
+
+  const dialog = openPage('', () => {
+    updateSettings = null;
+    app.querySelector('[data-key=account]')?.focus({ preventScroll: true });
+  }, (leave) => [
+    h('header', {}, pageBar('Einstellungen', leave),
       h('div', { cls: 'who' }, face, h('div', {}, name, about)),
       svg('svg', { viewBox: '0 0 600 52', class: 'stem', 'aria-hidden': 'true' }, svg('path', { d: 'M44 0C44 28 58 38 92 38H620' }))),
     h('div', { cls: 'page' },
@@ -806,13 +958,22 @@ function settingsPage() {
           h('button', { cls: 'merge', 'aria-label': 'Token erneuern', onclick: () => { dialog.addEventListener('close', () => setTimeout(renewDialog)); dialog.close(); } }, 'Erneuern'))),
       h('section', {}, h('h2', {}, 'Pull Requests'),
         toggle({ 'data-key': 'claude', checked: claudeOn(), onchange: (e) => { e.target.checked ? localStorage.removeItem(CLAUDE_OFF_KEY) : localStorage.setItem(CLAUDE_OFF_KEY, '1'); render(); } },
-          '„An Claude senden“ anzeigen', 'Der Knopf erscheint, wenn Claude ein Problem beheben könnte.')),
+          '„An Claude senden“ anzeigen', 'Der Knopf erscheint, wenn Claude ein Problem beheben könnte.'),
+        toggle({ 'data-key': 'cleanup', checked: cleanupOn(), onchange: (e) => { e.target.checked ? localStorage.removeItem(BRANCH_KEEP_KEY) : localStorage.setItem(BRANCH_KEEP_KEY, '1'); } },
+          'Branch nach dem Mergen löschen', 'Branches wie „develop“ bleiben immer stehen, ebenso solche, die ein anderer Pull Request noch braucht.')),
+      known.length > 0 && h('section', {}, h('h2', {}, 'Repos'),
+        h('details', { cls: 'repos' }, h('summary', {}, hiddenCount, icon('down')),
+          h('p', { cls: 'hint' }, 'Ausgeblendete Repos erscheinen auf diesem Gerät nicht, werden nicht mitgemergt und schicken hierher keine Mitteilungen.'),
+          known.map(repoRow)), hiddenError),
       h('section', { cls: 'end' },
         h('button', { cls: 'merge quiet', onclick: signOut }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
         !state.demo && h('p', { cls: 'hint' }, 'Löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.')),
-      versionLine()));
+      versionLine())]);
 
   updateSettings = () => {
+    hiddenCount.textContent = state.hidden.size ? `${state.hidden.size} von ${known.length} ausgeblendet` : 'Alle werden angezeigt';
+    hiddenError.textContent = state.hiddenError ?? '';
+    hiddenError.hidden = !state.hiddenError;
     name.textContent = state.demo ? 'Beispieldaten' : state.user?.login ?? 'Dein Konto';
     if (!face.firstChild || (state.user?.avatar && face.firstChild.tagName !== 'IMG')) face.replaceChildren(state.user?.avatar ? h('img', { src: state.user.avatar, alt: '' }) : icon('user'));
     const box = pushRow.querySelector('input');
@@ -825,15 +986,6 @@ function settingsPage() {
     left.classList.toggle('soon', Boolean(stage(state.expires)));
   };
   updateSettings();
-  dialog.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
-  dialog.addEventListener('click', (e) => { if (e.target === dialog && e.clientX < dialog.getBoundingClientRect().left) leave(); });
-  dialog.addEventListener('close', () => {
-    dialog.remove();
-    updateSettings = null;
-    app.querySelector('[data-key=account]')?.focus({ preventScroll: true });
-  });
-  document.body.append(dialog);
-  dialog.showModal();
 }
 
 // Der Rahmen um das gewählte Element hilft beim Bedienen per Tastatur. Bei Maus und Finger stört er nur.
@@ -860,7 +1012,7 @@ function render() {
 // ---------- Aktuell bleiben, auch als installierte App ohne Neuladen-Knopf ----------
 let version = null;
 async function fingerprint() {
-  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'motion.js', 'expiry.js', 'version.js', 'splash.js', 'styles.css'];
+  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'motion.js', 'diff.js', 'expiry.js', 'version.js', 'splash.js', 'styles.css'];
   try {
     const tags = await Promise.all(files.map(async (f) => {
       const res = await fetch(f, { method: 'HEAD', cache: 'no-store' });
@@ -876,6 +1028,7 @@ async function wake() {
   // Eine Anfrage von vor dem Einschlafen kann noch hängen. Darauf nicht warten, sondern frisch fragen.
   if (state.prs && !state.batch) state.loading = false;
   refresh();
+  loadWaiting();
   await update();
 }
 async function update() {

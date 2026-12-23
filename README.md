@@ -27,7 +27,12 @@ dann kannst du alles anklicken, ohne Token und ohne echte Pull Requests.
 <img src="docs/start.gif" alt="Startanimation: Das Logo zeichnet sich und geht in die Übersicht über" width="240" align="right">
 
 - **Alle grünen mergen:** ein Knopf für alles, was bereit ist. Einzeln geht auch.
+- **Mergen, sobald grün:** vormerken und Handy weglegen. Dein Server mergt, wenn alle Tests durch sind,
+  und nur genau den Commit, den du gesehen hast. Dafür müssen Mitteilungen an sein.
+- **Änderungen ansehen**, Zeile für Zeile, auch am Handy lesbar.
 - **Sagen, was hängt:** Zu jedem Problem steht da, woran es liegt und was du am besten tust.
+- **Branch aktualisieren**, wenn er veraltet ist. Nach dem Mergen wird er auf Wunsch gelöscht.
+- **Repos ausblenden**, die dich gerade nicht interessieren, je Gerät.
 - **Tests neu starten**, Pull Requests schließen und wieder öffnen.
 - **Trotzdem mergen**, wenn Tests noch laufen und du nicht warten willst. Mit Rückfrage.
 - **An Claude senden:** öffnet Claude Code mit einem fertigen Auftrag zum Reparieren. Abschicken

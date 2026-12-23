@@ -9,7 +9,7 @@ const LIST_QUERY = `query($after: String) {
       ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        viewerPermission
+        nameWithOwner viewerPermission
         pullRequests(first: 50, states: OPEN) { nodes { id } }
       }
     }
@@ -51,7 +51,7 @@ const HISTORY_QUERY = `query($after: String) {
       ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER], orderBy: { field: PUSHED_AT, direction: DESC }) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        name viewerPermission isArchived
+        name nameWithOwner viewerPermission isArchived
         pullRequests(first: 15, states: [MERGED, CLOSED], orderBy: { field: UPDATED_AT, direction: DESC }) {
           nodes { id number title url state closedAt isCrossRepository }
         }
@@ -59,6 +59,25 @@ const HISTORY_QUERY = `query($after: String) {
     }
   }
 }`;
+
+const UPDATE_MUTATION = `mutation($id: ID!, $oid: GitObjectID!) {
+  updatePullRequestBranch(input: { pullRequestId: $id, expectedHeadOid: $oid }) { pullRequest { id } }
+}`;
+
+const BRANCH_QUERY = `query($id: ID!, $branch: String!) {
+  node(id: $id) {
+    ... on PullRequest {
+      state isCrossRepository headRefName headRefOid
+      headRef { id target { oid } associatedPullRequests(first: 1, states: OPEN) { totalCount } }
+      repository {
+        defaultBranchRef { name }
+        pullRequests(first: 1, states: OPEN, baseRefName: $branch) { totalCount }
+      }
+    }
+  }
+}`;
+// Diese Branches leben länger als ein Pull Request und bleiben immer stehen.
+const KEEP = /^(main|master|trunk|dev|develop|development|test|testing|qa|staging|stage|preview|prod|production|live|next|release|gh-pages)$|^(release|releases|env)[/-]/i;
 
 const setState = (action) => `mutation($id: ID!) {
   ${action}PullRequest(input: { pullRequestId: $id }) { pullRequest { state } }
@@ -229,6 +248,7 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args), retri
 
     async list() {
       const ids = [];
+      const repos = [];
       let after = null;
       let user;
       let partial = false;
@@ -238,12 +258,14 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args), retri
         user = { login: data.viewer.login, avatar: data.viewer.avatarUrl };
         const page = data.viewer.repositories;
         for (const repo of page.nodes) {
-          if (repo && CAN_WRITE.has(repo.viewerPermission)) ids.push(...repo.pullRequests.nodes.map((p) => p.id));
+          if (!repo || !CAN_WRITE.has(repo.viewerPermission)) continue;
+          repos.push(repo.nameWithOwner);
+          ids.push(...repo.pullRequests.nodes.map((p) => p.id));
         }
         after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
       } while (after);
       const prs = await details(ids);
-      return { user, partial, prs: prs.filter((p) => p.state === 'OPEN') };
+      return { user, partial, repos, prs: prs.filter((p) => p.state === 'OPEN') };
     },
 
     // Schneller Blick auf bekannte Pull Requests: Was gemergt oder geschlossen ist, fehlt danach.
@@ -264,6 +286,35 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args), retri
       }
     },
 
+    // Holt den Stand des Zielbranches in den Branch, wie der Knopf „Update branch“ bei GitHub.
+    async update(pr) {
+      const { data, errors } = await graphql(UPDATE_MUTATION, { id: pr.id, oid: pr.headOid });
+      if (errors.length || !data.updatePullRequestBranch?.pullRequest) throw new Error(errors[0]?.message ?? 'GitHub hat die Änderung nicht bestätigt.');
+    },
+
+    // Löscht den Branch eines gemergten Pull Requests. Im Zweifel bleibt er stehen: bei neuen Commits,
+    // wenn ein anderer offener Pull Request ihn braucht und bei Branches wie "develop".
+    async removeBranch(pr) {
+      if (KEEP.test(pr.branch)) return false;
+      const { data, errors } = await graphql(BRANCH_QUERY, { id: pr.id, branch: pr.branch });
+      const now = data.node;
+      if (errors.length || now?.state !== 'MERGED' || now.isCrossRepository !== false || !now.headRef) return false;
+      const { headRef, repository } = now;
+      if (now.headRefName !== pr.branch || headRef.target?.oid !== now.headRefOid || repository.defaultBranchRef?.name === pr.branch) return false;
+      if (headRef.associatedPullRequests.totalCount || repository.pullRequests.totalCount) return false;
+      const done = await graphql('mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }', { id: headRef.id });
+      if (done.errors.length) throw new Error(done.errors[0].message);
+      return true;
+    },
+
+    // Geänderte Dateien mit ihren Zeilen, höchstens 100.
+    async files(pr) {
+      const res = await send(`repos/${pr.repo}/pulls/${pr.number}/files?per_page=100`, { headers: { Accept: 'application/vnd.github+json' } });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(body)) throw new Error(`Änderungen nicht geladen: ${body?.message ?? `Fehler ${res.status}`}`);
+      return body.map((f) => ({ name: f.filename, before: f.previous_filename ?? null, status: f.status, additions: f.additions, deletions: f.deletions, patch: f.patch ?? null }));
+    },
+
     close: (pr) => change('close', pr.id, 'CLOSED'),
     reopen: (pr) => change('reopen', pr.id, 'OPEN'),
 
@@ -277,14 +328,14 @@ export function createGitHub(token, fetchFn = (...args) => fetch(...args), retri
     },
 
     // Zuletzt gemergte und geschlossene PRs aus allen Repos, neueste zuerst.
-    async history() {
+    async history(hidden = new Set()) {
       const all = [];
       let after = null;
       do {
         const { data } = await graphql(HISTORY_QUERY, { after });
         const page = data.viewer.repositories;
         for (const repo of page.nodes) {
-          if (!repo || !CAN_WRITE.has(repo.viewerPermission)) continue;
+          if (!repo || !CAN_WRITE.has(repo.viewerPermission) || hidden.has(repo.nameWithOwner)) continue;
           all.push(...repo.pullRequests.nodes.filter(Boolean).map((p) => ({
             id: p.id, number: p.number, title: p.title, url: p.url, repoName: repo.name, closedAt: p.closedAt,
             merged: p.state === 'MERGED', canReopen: p.state === 'CLOSED' && p.isCrossRepository === false && !repo.isArchived,
@@ -330,6 +381,10 @@ async function current(api, shown) {
 
 export async function closeOne(api, shown) {
   await api.close(await current(api, shown));
+}
+
+export async function updateOne(api, shown) {
+  await api.update(await current(api, shown));
 }
 
 export async function rerunFailed(api, shown) {

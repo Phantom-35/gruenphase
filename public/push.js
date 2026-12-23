@@ -6,11 +6,11 @@ const ready = () => Promise.race([navigator.serviceWorker.ready, new Promise((_,
 })]);
 const current = async () => (await ready()).pushManager.getSubscription();
 
-async function call(method, token, body) {
-  const res = await fetch('/api/push', {
+async function call(method, token, body, path = '/api/push') {
+  const res = await fetch(path, {
     method,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: body && JSON.stringify(body),
   }).catch(() => { throw new Error('Der Server ist nicht erreichbar.'); });
   const answer = await res.json().catch(() => null);
   if (!res.ok) throw Object.assign(new Error(answer?.error ?? 'Der Server hat einen Fehler gemeldet.'), { status: res.status });
@@ -21,7 +21,8 @@ export async function isOn() {
   return supported() && Notification.permission === 'granted' && Boolean(await current().catch(() => null));
 }
 
-export async function turnOn(token) {
+// muted: Repos, die auf diesem Gerät ausgeblendet sind und deshalb nichts melden.
+export async function turnOn(token, muted) {
   // iOS fragt nur direkt nach einem Tipp, deshalb steht das vor allem anderen.
   if (await Notification.requestPermission() !== 'granted') {
     throw new Error('Mitteilungen sind blockiert. Erlaube sie in den Einstellungen deines Geräts unter Mitteilungen, Grünphase.');
@@ -31,7 +32,7 @@ export async function turnOn(token) {
   const bytes = Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
   const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
   try {
-    return await call('POST', token, { subscription: sub.toJSON(), hello: true });
+    return await call('POST', token, { subscription: sub.toJSON(), hello: true, muted });
   } catch (err) {
     // Vielleicht hat der Server den Token schon gespeichert, dann soll er ihn auch wieder löschen.
     await call('DELETE', token, { subscription: sub.toJSON() }).catch(() => {});
@@ -41,9 +42,13 @@ export async function turnOn(token) {
 }
 
 // Beim App-Start: hält Token und Gerät auf dem Server aktuell und erfährt den Ablauf des Tokens.
-export async function sync(token) {
-  return (await isOn()) ? call('POST', token, { subscription: (await current()).toJSON() }) : null;
+export async function sync(token, muted) {
+  return (await isOn()) ? call('POST', token, { subscription: (await current()).toJSON(), muted }) : null;
 }
+
+// Vorgemerkte Pull Requests mergt der Server, sobald sie grün sind.
+export const waiting = async (token) => (await call('GET', token, undefined, '/api/waiting')).waiting;
+export const setWaiting = (token, pr, on, cleanup) => call(on ? 'POST' : 'DELETE', token, { id: pr.id, oid: pr.headOid, base: pr.base, cleanup }, '/api/waiting');
 
 // Erst löscht der Server Gerät und Token, dann meldet sich das Gerät ab. Klappt das Löschen nicht,
 // bleiben die Mitteilungen an und man kann es noch einmal versuchen.

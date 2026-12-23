@@ -105,3 +105,12 @@ test('Trotzdem mergen geht bei laufenden Tests, aber nie bei roten, Konflikt ode
     assert.deepEqual(api.merged, []);
   }
 });
+
+test('Der schnelle Blick lässt Gemergtes weg und meldet eine lückenhafte Antwort als Fehler', async () => {
+  const api = (...nodes) => createGitHub('x', async () => new Response(JSON.stringify({ data: { nodes } }), { headers: { 'x-ratelimit-remaining': '1200' } }));
+  const good = api(node(), node({ id: 'B', state: 'MERGED' }));
+  assert.equal(good.left(), Infinity);
+  assert.deepEqual((await good.peek(['A', 'B'])).prs.map((p) => p.id), ['A']);
+  assert.equal(good.left(), 1200);
+  await assert.rejects(api(node(), null).peek(['A', 'B']), /nicht alles/);
+});

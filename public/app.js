@@ -360,7 +360,10 @@ function hero() {
     const time = state.updated.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
     sub = ready.length && rest ? `${rest} weitere offen, Stand ${time}` : !ready.length && running && inGroup('problem').length ? `${running} noch in Prüfung, Stand ${time}` : `Stand ${time}`;
   }
-  if (state.updated && !prs.length) sub = `Neue Pull Requests erscheinen hier von selbst. ${sub}`;
+  if (state.updated && !prs.length) {
+    const today = (state.history ?? []).filter((p) => p.merged && when(p.closedAt) === 'Heute').length;
+    sub = `${today ? `Heute schon ${today} gemergt. ` : ''}Neue erscheinen hier von selbst. ${sub}`;
+  }
   if (state.batch) {
     const current = state.prs.find((p) => state.merging.has(p.id));
     if (current) sub = `${current.repoName} #${current.number}`;
@@ -562,34 +565,69 @@ function renewDialog() {
 
 const when = (iso) => {
   const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(iso).setHours(0, 0, 0, 0)) / 864e5);
-  return days === 0 ? 'heute' : days === 1 ? 'gestern' : `am ${new Date(iso).toLocaleDateString('de-DE', { day: 'numeric', month: 'long' })}`;
+  return days === 0 ? 'Heute' : days === 1 ? 'Gestern' : `${new Date(iso).toLocaleDateString('de-DE', { day: 'numeric', month: 'long' })}`;
 };
 
 const versionText = () => `Version ${VERSION} vom ${new Date(`${RELEASED}T12:00:00`).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })}`;
 const versionLine = () => h('p', { cls: 'version' }, versionText());
 
+// Jedes Repo bekommt eine feste Farbe. Der Name bestimmt sie, bei Gleichstand rückt das nächste weiter.
+const COLORS = 7;
+function repoColors(names) {
+  const taken = new Map();
+  for (const name of [...new Set(names)].sort()) {
+    let c = [...name].reduce((sum, ch) => (sum * 31 + ch.codePointAt(0)) % 9973, 7) % COLORS;
+    for (let i = 0; i < COLORS && [...taken.values()].includes(c); i++) c = (c + 1) % COLORS;
+    taken.set(name, c);
+  }
+  return taken;
+}
+
+// Ein Zweig: gemergte fließen in die Hauptlinie, geschlossene enden vorher.
+const twig = (merged) => svg('svg', { viewBox: '0 0 56 58', class: 'twig', 'aria-hidden': 'true' },
+  svg('path', { pathLength: 100, d: merged ? 'M44 46C44 24 13 32 13 3' : 'M44 46C44 38 39 34 32 31' }),
+  svg('circle', { cx: 44, cy: 46, r: 8 }));
+
 function historySection() {
   if (!state.prs) return null;
   const open = historyShown();
-  const toggle = () => { state.historyOpen = !open; render(); if (!open) loadHistory(); };
+  const toggle = () => {
+    state.historyOpen = !open;
+    render();
+    if (open) return;
+    app.querySelector('.history')?.classList.add('draw');
+    loadHistory();
+  };
+  const colors = repoColors((state.history ?? []).map((p) => p.repoName));
   const entry = (pr) => {
     const fail = state.failed.get(pr.id);
     const acting = state.acting.get(pr.id);
-    return h('li', { cls: 'row' },
-      h('span', { cls: `status ${pr.merged ? 'merged' : 'closed'}` }, icon(pr.merged ? 'merged' : 'problem')),
+    return h('li', { cls: `row c${colors.get(pr.repoName)}${pr.merged ? '' : ' closed'}` },
+      twig(pr.merged),
       h('a', { cls: 'main', href: pr.url, target: '_blank', rel: 'noopener' },
         h('span', { cls: 'repo' }, `${pr.repoName} #${pr.number}`),
         h('span', { cls: 'title' }, pr.title),
-        h('span', { cls: 'why' }, `${when(pr.closedAt)} ${pr.merged ? 'gemergt' : 'geschlossen'}`)),
+        h('span', { cls: 'why' }, `${new Date(pr.closedAt).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} ${pr.merged ? 'gemergt' : 'geschlossen'}`)),
       pr.canReopen ? h('button', { cls: 'merge quiet', 'data-key': `reopen-${pr.id}`, disabled: Boolean(acting) || Boolean(state.batch), 'aria-label': `${pr.repoName} #${pr.number} wieder öffnen`, onclick: () => askReopen(pr) }, acting ? 'Läuft …' : 'Wieder öffnen') : h('span'),
       fail && h('p', { cls: 'fail', role: 'alert' }, fail.text));
+  };
+  const days = new Map();
+  for (const pr of state.history ?? []) {
+    const day = when(pr.closedAt);
+    days.set(day, [...(days.get(day) ?? []), pr]);
+  }
+  const count = (prs) => {
+    const merged = prs.filter((p) => p.merged).length;
+    return [merged && `${merged} gemergt`, prs.length - merged && `${prs.length - merged} geschlossen`].filter(Boolean).join(', ');
   };
   return h('section', { cls: 'group history' },
     h('h2', {}, h('button', { 'data-key': 'history', 'aria-expanded': String(open), onclick: toggle }, 'Verlauf', icon('down'))),
     open && state.historyError && h('p', { cls: 'note bad' }, state.historyError),
     open && !state.history && !state.historyError && h('p', { cls: 'empty' }, 'Wird geladen …'),
     open && state.history && (state.history.length
-      ? [h('p', { cls: 'hint' }, `Die letzten ${HISTORY_MAX} gemergten und geschlossenen Pull Requests aus allen Repos`), h('ul', {}, state.history.map(entry))]
+      ? [h('div', { cls: 'timeline' }, [...days].map(([day, prs]) => h('section', {},
+        h('h3', {}, day, h('span', {}, count(prs))), h('ul', {}, prs.map(entry))))),
+      state.history.length === HISTORY_MAX && h('p', { cls: 'hint' }, `Hier stehen immer die letzten ${HISTORY_MAX}.`)]
       : h('p', { cls: 'empty' }, 'Noch nichts gemergt oder geschlossen.')));
 }
 
@@ -694,6 +732,7 @@ function render() {
   const key = document.activeElement?.dataset?.key;
   const scroll = document.querySelector('.pills')?.scrollLeft ?? 0;
   app.classList.toggle('login', !state.api);
+  if (!document.getElementById('splash')) app.classList.remove('arrive'); // sonst liefe die Bewegung noch einmal
   app.replaceChildren(...(state.api ? [...hero(), list()] : login()));
   app.classList.toggle('docked', Boolean(app.querySelector('.dock')));
   const pills = document.querySelector('.pills');

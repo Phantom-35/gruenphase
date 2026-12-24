@@ -100,7 +100,7 @@ test('Abgelaufener Token: eine Mitteilung, Token gelöscht, Gerät bleibt', asyn
   await call('POST');
   world.status = 401;
   assert.equal(await run('2027-01-31T13:00:00Z'), 1);
-  assert.equal(env.DB.row(), undefined);
+  assert.match(env.DB.row().token, /^\.\.\d+$/, 'vom Token bleibt nichts übrig');
   assert.equal(env.DB.devices(), 1);
   assert.equal(await run('2027-01-31T13:01:00Z'), 0);
   world.status = 200;
@@ -111,7 +111,7 @@ test('Token ohne Ablauf wird nie angemahnt, fremde Konten werden abgelehnt, Auss
   const { env, world, call, run } = await setup(t, '2027-01-01T10:00:00Z');
   assert.equal((await call('POST', { hello: true })).expires, null);
   assert.equal(world.pushes, 1);
-  assert.equal(await run('2030-01-01T10:00:00Z'), 0);
+  assert.equal(await run('2027-03-31T10:00:00Z'), 0);
   world.login = 'fremd';
   assert.equal((await call('POST')).status, 403);
   assert.equal((await call('DELETE')).status, 403);
@@ -145,7 +145,7 @@ test('Eine kurze Ablehnung durch GitHub löscht den Token nicht', async (t) => {
   assert.ok(env.DB.row());
   world.deny = 4;
   assert.equal(await run('2027-01-02T10:01:00Z'), 1);
-  assert.equal(env.DB.row(), undefined);
+  assert.match(env.DB.row().token, /^\.\./);
 });
 
 test('Kommt eine Mitteilung nicht an, versucht es die nächste Prüfung noch einmal', async (t) => {
@@ -245,4 +245,54 @@ test('Ausgeblendete Repos melden auf diesem Gerät nichts', async (t) => {
   await call('POST', { muted: [] });
   world.prs = [pull({ id: 'PR_3' })];
   assert.equal(await run('2027-01-01T10:04:00Z'), 1);
+});
+
+test('Löschfrist: 90 Tage nach dem letzten Öffnen ist alles weg, vorher nichts', async (t) => {
+  const { env, world, call, run, wait } = await setup(t, '2027-01-01T10:00:00Z');
+  await call('POST');
+  await wait('POST', mark(green));
+  world.prs = [pull({}, running)];
+  await run('2027-03-01T10:00:00Z');
+  await wait('POST', mark(green));
+  t.mock.timers.setTime(+new Date('2027-03-20T10:00:00Z'));
+  await call('POST'); // App geöffnet, die Frist beginnt neu
+  assert.equal(env.DB.devices(), 1);
+  await wait('POST', mark(green));
+  await run('2027-03-21T10:00:00Z');
+  world.prs = [];
+  await run('2027-06-18T09:59:00Z');
+  assert.ok(env.DB.row().token.length > 40, 'am letzten Tag läuft noch alles');
+  assert.equal(await run('2027-06-18T10:01:00Z'), 1, 'sagt einmal Bescheid');
+  assert.deepEqual([env.DB.row(), env.DB.devices(), env.DB.waiting()], [undefined, 0, []]);
+  assert.equal(await run('2027-06-18T10:02:00Z'), 0);
+  await call('POST');
+  world.prs = [pull({ id: 'PR_9' }, running)];
+  await run('2027-06-19T10:00:00Z');
+  world.prs = [pull({ id: 'PR_9' })];
+  assert.equal(await run('2027-06-19T10:01:00Z'), 1, 'nach dem Öffnen kommen wieder Mitteilungen');
+});
+
+test('Löschfrist: gilt auch für Geräte, deren Token abgelaufen ist, dann ohne Mitteilung', async (t) => {
+  const { env, world, call, run, wait } = await setup(t, '2027-01-01T10:00:00Z');
+  await call('POST');
+  world.status = 401;
+  await run('2027-02-01T10:00:00Z');
+  assert.equal(env.DB.devices(), 1);
+  world.status = 200;
+  assert.equal((await wait('POST', mark(green))).status, 409, 'ohne Token lässt sich nichts vormerken');
+  assert.equal(await run('2027-04-02T10:00:00Z'), 0);
+  assert.deepEqual([env.DB.row(), env.DB.devices()], [undefined, 0]);
+});
+
+test('Löschfrist: ein Token von vor der Umstellung bekommt ab jetzt 90 Tage', async (t) => {
+  const { env, call, run } = await setup(t, '2027-01-01T10:00:00Z');
+  await call('POST');
+  const [iv, data] = env.DB.row().token.split('.');
+  await env.DB.prepare('UPDATE account SET token = ?').bind(`${iv}.${data}`).run();
+  await run('2027-06-01T10:00:00Z');
+  assert.equal(env.DB.row().token, `${iv}.${data}.${Date.parse('2027-06-01T10:00:00Z')}`);
+  await run('2027-08-29T10:00:00Z');
+  assert.ok(env.DB.row());
+  await run('2027-08-30T10:01:00Z');
+  assert.equal(env.DB.row(), undefined);
 });

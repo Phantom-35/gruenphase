@@ -1,5 +1,7 @@
 // Wann läuft der Token ab, und wann wird daran erinnert? Genutzt von App und Server.
 const DAY = 86400000;
+// So lange behält der Server Token und Geräte, wenn niemand mehr die App öffnet.
+export const KEEP_DAYS = 90;
 export const RENEW_URL = 'https://github.com/settings/tokens/new?scopes=repo&description=Gruenphase';
 
 // GitHub schickt z. B. "2027-01-22 12:00:00 UTC" oder "2027-01-22 13:00:00 +0100".

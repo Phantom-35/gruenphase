@@ -1,6 +1,6 @@
 // Hält nur die App selbst vor, nie Daten von GitHub. Netz zuerst, damit Updates sofort ankommen.
-const CACHE = 'gruenphase-17';
-const FILES = ['./', 'styles.css', 'app.js', 'github.js', 'advice.js', 'demo.js', 'push.js', 'motion.js', 'diff.js', 'expiry.js', 'version.js', 'splash.js', 'icons/logo.svg', 'manifest.webmanifest', 'icons/icon-192.png'];
+const CACHE = 'gruenphase-18';
+const FILES = ['./', 'styles.css', 'app.js', 'github.js', 'advice.js', 'demo.js', 'push.js', 'motion.js', 'diff.js', 'privacy.js', 'expiry.js', 'version.js', 'splash.js', 'icons/logo.svg', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));

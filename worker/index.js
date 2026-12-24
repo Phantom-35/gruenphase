@@ -1,6 +1,6 @@
 // Server für Mitteilungen und vorgemerkte Merges. Die App selbst kommt als statische Dateien aus public/.
 import { AuthError, classify, createGitHub } from '../public/github.js';
-import { expiryText, parseExpiry, stage } from '../public/expiry.js';
+import { KEEP_DAYS, expiryText, parseExpiry, stage } from '../public/expiry.js';
 import { findNews, toMessages } from './notify.js';
 import { WAITING_MAX, addWaiting, dropWaiting, listWaiting, mergeWaiting, validWaiting } from './waiting.js';
 import { fromB64, sendPush, toB64, validSubscription, vapidPublicKey } from './webpush.js';
@@ -18,10 +18,15 @@ const aad = (login) => new TextEncoder().encode(login);
 async function seal(env, login, token) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(login) }, await tokenKey(env), new TextEncoder().encode(token));
-  return `${toB64(iv)}.${toB64(data)}`;
+  return `${toB64(iv)}.${toB64(data)}.${Date.now()}`;
 }
+// Hinter dem Token steht, wann die App ihn zuletzt geschickt hat. Das tut sie bei jedem Öffnen. Davor fehlte die Angabe.
+const lastUsed = (sealed) => Number(sealed.split('.')[2]) || null;
+// Ein abgelaufener Token wird gelöscht, das Datum bleibt. So bekommen auch die Geräte ohne Token eine Frist.
+const emptied = (sealed) => `..${lastUsed(sealed) ?? Date.now()}`;
+const HAS_TOKEN = "token NOT LIKE '..%'";
 async function unseal(env, login, sealed) {
-  const [iv, data] = sealed.split('.').map(fromB64);
+  const [iv, data] = sealed.split('.').slice(0, 2).map(fromB64);
   return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: aad(login) }, await tokenKey(env), data));
 }
 
@@ -62,7 +67,7 @@ const removeDevice = (env, login, endpoint) => env.DB.batch([
   forgetWaiting(env, login),
 ]);
 // Ohne Token kann der Server nichts mehr mergen.
-const forgetWaiting = (env, login) => env.DB.prepare('DELETE FROM waiting WHERE login = ?1 AND NOT EXISTS (SELECT 1 FROM account WHERE login = ?1)').bind(login);
+const forgetWaiting = (env, login) => env.DB.prepare(`DELETE FROM waiting WHERE login = ?1 AND NOT EXISTS (SELECT 1 FROM account WHERE login = ?1 AND ${HAS_TOKEN})`).bind(login);
 const validMuted = (m) => Array.isArray(m) && m.length <= 300 && m.every((r) => typeof r === 'string' && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(r));
 
 async function api(request, env, path) {
@@ -121,7 +126,7 @@ async function waitingApi(method, env, login, body) {
     await dropWaiting(env, login, body.id);
     return json({ ok: true });
   }
-  if (!await env.DB.prepare('SELECT 1 AS ok FROM account WHERE login = ?').bind(login).first()) return json({ error: 'Schalte zuerst die Mitteilungen ein.' }, 409);
+  if (!await env.DB.prepare(`SELECT 1 AS ok FROM account WHERE login = ? AND ${HAS_TOKEN}`).bind(login).first()) return json({ error: 'Schalte zuerst die Mitteilungen ein.' }, 409);
   if (now.length >= WAITING_MAX && !now.some((w) => w.id === body.id)) return json({ error: `Mehr als ${WAITING_MAX} gehen nicht gleichzeitig.` }, 409);
   await addWaiting(env, login, body);
   return json({ ok: true });
@@ -129,7 +134,29 @@ async function waitingApi(method, env, login, body) {
 
 export async function check(env, retries = RETRIES) {
   const account = await env.DB.prepare('SELECT login, token, seen, expires, reminded FROM account WHERE login = ? COLLATE NOCASE').bind(env.ALLOWED_LOGIN).first();
-  if (!account) return;
+  const dropDevices = env.DB.prepare('DELETE FROM device WHERE login NOT IN (SELECT login FROM account)');
+  if (!account) {
+    await dropDevices.run();
+    return;
+  }
+  const used = lastUsed(account.token);
+  if (!used) {
+    const dated = `${account.token}.${Date.now()}`;
+    await env.DB.prepare('UPDATE account SET token = ? WHERE login = ? AND token = ?').bind(dated, account.login, account.token).run();
+    account.token = dated;
+  } else if (Date.now() - used > KEEP_DAYS * 864e5) {
+    // Das Gerät bleibt beim Browser angemeldet. Wer die Mitteilung antippt, öffnet die App, und alles läuft wieder.
+    if (!account.token.startsWith('..')) {
+      await sendAll(env, account.login, [{ title: 'Mitteilungen pausieren', body: `Du hast Grünphase ${KEEP_DAYS} Tage nicht geöffnet, deshalb ist dein Token auf dem Server gelöscht. Öffne die App, dann geht es weiter.`, tag: 'token' }]);
+    }
+    await env.DB.batch([
+      env.DB.prepare('DELETE FROM account WHERE login = ? AND token = ?').bind(account.login, account.token),
+      dropDevices,
+      forgetWaiting(env, account.login),
+    ]);
+    return;
+  }
+  if (account.token.startsWith('..')) return;
   let result;
   let expires;
   let auto;
@@ -143,7 +170,7 @@ export async function check(env, retries = RETRIES) {
     const outcomes = await sendAll(env, account.login, [{ title: 'GitHub-Token abgelaufen', body: 'Tippe hier und erstelle einen neuen, dann kommen wieder Mitteilungen.', tag: 'token', open: 'token' }]);
     if (lost(outcomes)) return;
     // Nur löschen, wenn nicht gerade ein neuer Token eingetragen wurde.
-    await env.DB.prepare('DELETE FROM account WHERE login = ? AND token = ?').bind(account.login, account.token).run();
+    await env.DB.prepare('UPDATE account SET token = ?, seen = NULL, expires = NULL, reminded = NULL WHERE login = ? AND token = ?').bind(emptied(account.token), account.login, account.token).run();
     await forgetWaiting(env, account.login).run();
     return;
   }

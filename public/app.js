@@ -2,8 +2,9 @@ import { AuthError, HISTORY_MAX, classify, closeOne, createGitHub, mergeOne, rer
 import { advise, claudePrompt, claudeUrl } from './advice.js';
 import { createDemo } from './demo.js';
 import { parsePatch } from './diff.js';
-import { RENEW_URL, expiryText, stage } from './expiry.js';
+import { KEEP_DAYS, RENEW_URL, expiryText, stage } from './expiry.js';
 import { play, snapshot } from './motion.js';
+import { OWNER, PRIVACY_DATE, SECTIONS, STATIONS } from './privacy.js';
 import * as push from './push.js';
 import { dropSplash, runSplash } from './splash.js';
 import { RELEASED, VERSION } from './version.js';
@@ -166,6 +167,7 @@ async function refresh({ quick = false } = {}) {
   }
   // Der Server mergt Vorgemerktes selbst oder gibt es auf. Einmal pro Minute nachfragen reicht.
   if (state.waiting.size && Date.now() - waitingAt > 60000) loadWaiting();
+  if (state.push && Date.now() - syncedAt > 864e5) syncPush();
   schedule();
 }
 
@@ -368,7 +370,23 @@ function connect(token, retries = []) {
   state.expires = localStorage.getItem(EXPIRES_KEY);
   const mine = session;
   isOn.then((on) => { if (mine === session) { state.push = on; render(); loadWaiting(); } }).catch(() => {});
-  push.sync(token, [...state.hidden]).then((answer) => { if (answer && mine === session) { learnExpiry(answer); render(); } }).catch(() => {});
+  syncPush();
+}
+
+// Meldet dem Server, dass die App noch benutzt wird, sonst löscht er nach KEEP_DAYS den Token.
+// Beim Start und danach einmal am Tag, denn eine installierte App startet oft wochenlang nicht neu.
+let syncedAt = 0;
+async function syncPush() {
+  const mine = session;
+  syncedAt = Date.now();
+  try {
+    const answer = await push.sync(state.token, [...state.hidden]);
+    if (!answer || mine !== session) return;
+    learnExpiry(answer);
+    render();
+  } catch {
+    syncedAt -= 23 * 36e5; // in einer Stunde noch einmal
+  }
 }
 
 // Holt das Profilbild vorab, damit es nicht erst in der fertigen App auftaucht.
@@ -420,7 +438,7 @@ async function signOut() {
     await push.turnOff(token);
   } catch {
     await push.forget().catch(() => {});
-    showResult('bad', 'problem', 'Auf dem Server nicht gelöscht', ['Du bist abgemeldet, aber der Server war nicht erreichbar und hat deinen Token noch. Lösch ihn am besten bei GitHub.']);
+    showResult('bad', 'problem', 'Auf dem Server nicht gelöscht', ['Du bist abgemeldet, aber der Server war nicht erreichbar und hat deinen Token noch. Lösch ihn am besten bei GitHub, dann ist er sofort wertlos.']);
   }
 }
 
@@ -647,7 +665,7 @@ function row(pr) {
   return li;
 }
 
-const PUSH_INFO = 'Für Mitteilungen liegt dein Token verschlüsselt auf deinem Cloudflare-Server, der jede Minute nachsieht. Er mergt nur, was du selbst mit „Sobald grün“ vormerkst. Beim Ausschalten wird er dort gelöscht.';
+const PUSH_INFO = `Für Mitteilungen liegt dein Token verschlüsselt auf dem Server dieser App bei Cloudflare. Der sieht jede Minute nach und mergt nur, was du mit „Sobald grün“ vormerkst. Gelöscht wird der Token dort, wenn du Mitteilungen auf deinem letzten Gerät ausschaltest oder die App ${KEEP_DAYS} Tage nicht öffnest.`;
 
 function pushCard() {
   if (state.demo || !push.supported() || state.push !== false || Notification.permission === 'denied' || localStorage.getItem(LATER_KEY)) return null;
@@ -713,6 +731,10 @@ const when = (iso) => {
 };
 
 const versionText = () => `Version ${VERSION} vom ${new Date(`${RELEASED}T12:00:00`).toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+// Unter Anmeldung und Einstellungen: Version, Datenschutz und wer dahintersteckt.
+const footer = () => h('footer', { cls: 'version foot' },
+  h('span', {}, versionText()), h('button', { 'data-key': 'privacy', onclick: privacyPage }, 'Datenschutz'),
+  h('p', {}, 'Inoffiziell, nicht von GitHub.'));
 const versionLine = () => h('p', { cls: 'version', 'data-flip': 'version' }, versionText());
 
 // Jedes Repo bekommt eine feste Farbe. Der Name bestimmt sie, bei Gleichstand rückt das nächste weiter.
@@ -849,9 +871,9 @@ function login() {
           h('button', { type: 'button', 'aria-label': 'Token anzeigen oder verbergen', onclick: () => { input.type = input.type === 'password' ? 'text' : 'password'; } }, icon('eye'))),
         state.loginError && h('p', { cls: 'err', role: 'alert' }, state.loginError),
         h('button', { cls: 'big', type: 'submit' }, 'Verbinden'),
-        h('p', { cls: 'hint' }, 'Der Token bleibt auf diesem Gerät und geht nur an GitHub. Er kann in deinen Repos schreiben, gib ihn also niemandem.')),
+        h('p', { cls: 'hint' }, 'Der Token wird auf diesem Gerät gespeichert und geht an GitHub. Schaltest du später Mitteilungen ein, liegt er verschlüsselt auch auf dem Server dieser App. Er kann in deinen Repos schreiben, gib ihn also niemandem.')),
       h('button', { cls: 'text-btn', onclick: () => start(createDemo(), true) }, 'Mit Beispieldaten ausprobieren'),
-      versionLine()),
+      footer()),
   ];
 }
 
@@ -871,6 +893,22 @@ function openPage(cls, closed, build) {
 }
 const pageBar = (title, leave) => h('div', { cls: 'bar' }, h('span', { cls: 'name' }, title),
   h('button', { cls: 'icon-btn', 'aria-label': 'Schließen', onclick: leave }, icon('close')));
+
+function privacyPage() {
+  if (document.querySelector('dialog.privacy')) return;
+  const part = (p) => {
+    if (typeof p === 'string') return h('p', {}, p);
+    if (Array.isArray(p)) return h('ul', {}, p.map((item) => h('li', {}, item)));
+    return h('a', p.href.startsWith('mailto:') ? { href: p.href } : { href: p.href, target: '_blank', rel: 'noopener' }, p.text);
+  };
+  openPage('privacy', () => {}, (leave) => [
+    h('header', {}, pageBar('Datenschutz', leave),
+      h('h1', { id: 'dlg' }, 'Wohin deine Daten gehen')),
+    h('div', { cls: 'page' },
+      h('ol', { cls: 'stations' }, STATIONS.map((s) => h('li', { cls: s.optional ? 'optional' : '' }, h('b', {}, s.name), h('p', {}, s.text)))),
+      SECTIONS.map(([title, parts]) => h('section', {}, h('h2', {}, title), parts.map(part))),
+      h('p', { cls: 'version' }, `${OWNER.name}, Stand ${PRIVACY_DATE}`))]);
+}
 
 const STATUS = { added: 'neu', removed: 'gelöscht', renamed: 'umbenannt', copied: 'kopiert' };
 const LINES_MAX = 1500;
@@ -967,8 +1005,8 @@ function settingsPage() {
           known.map(repoRow)), hiddenError),
       h('section', { cls: 'end' },
         h('button', { cls: 'merge quiet', onclick: signOut }, state.demo ? 'Beispieldaten beenden' : 'Abmelden'),
-        !state.demo && h('p', { cls: 'hint' }, 'Löscht den Token von diesem Gerät. Bei GitHub bleibt er gültig, bis du ihn dort löschst.')),
-      versionLine())]);
+        !state.demo && h('p', { cls: 'hint' }, 'Löscht den Token von diesem Gerät und schaltet hier die Mitteilungen aus. Bei GitHub bleibt er gültig, bis du ihn dort löschst.')),
+      footer())]);
 
   updateSettings = () => {
     hiddenCount.textContent = state.hidden.size ? `${state.hidden.size} von ${known.length} ausgeblendet` : 'Alle werden angezeigt';
@@ -1012,7 +1050,7 @@ function render() {
 // ---------- Aktuell bleiben, auch als installierte App ohne Neuladen-Knopf ----------
 let version = null;
 async function fingerprint() {
-  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'motion.js', 'diff.js', 'expiry.js', 'version.js', 'splash.js', 'styles.css'];
+  const files = ['./', 'app.js', 'github.js', 'advice.js', 'push.js', 'motion.js', 'diff.js', 'privacy.js', 'expiry.js', 'version.js', 'splash.js', 'styles.css'];
   try {
     const tags = await Promise.all(files.map(async (f) => {
       const res = await fetch(f, { method: 'HEAD', cache: 'no-store' });
@@ -1103,5 +1141,9 @@ if (window.top !== window.self) {
   if (location.hash === '#token') {
     history.replaceState(null, '', './');
     renewDialog();
+  }
+  if (location.hash === '#datenschutz') {
+    history.replaceState(null, '', './');
+    privacyPage();
   }
 }

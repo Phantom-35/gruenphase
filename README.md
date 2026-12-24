@@ -6,6 +6,8 @@ Du hast viele Repos und ständig offene Pull Requests? Grünphase zeigt sie alle
 sortiert nach „kann rein“, „läuft noch“ und „braucht dich“. Was grün ist, mergst du einzeln oder
 alles auf einmal, am Handy und am PC.
 
+Grünphase ist inoffiziell und nicht von GitHub.
+
 *In English: Grünphase is a small installable web app that lists the open pull requests of all your
 GitHub repos and merges the green ones in one tap. The interface is in German.*
 
@@ -75,6 +77,9 @@ Für Handy und Mitteilungen muss die App im Netz stehen. Sie läuft auf
    | `database_id` | die ID aus Schritt 1 |
    | `ALLOWED_LOGIN` | dein GitHub-Name. Nur dieses Konto kann Mitteilungen einschalten |
 
+   In [`public/privacy.js`](public/privacy.js) trägst du unter `OWNER` dich selbst ein und prüfst, ob die
+   Datenschutzerklärung zu deinem Betrieb passt.
+
 3. Tabellen anlegen, Schlüssel erzeugen und veröffentlichen:
 
    ```sh
@@ -107,10 +112,12 @@ Gemergt wird mit der Methode, die im Repo voreingestellt ist.
 
 ## Sicherheit
 
-- Der Token liegt im `localStorage` deines Geräts und geht von dort nur an `api.github.com`.
+- Der Token liegt im `localStorage` deines Geräts und geht von dort an `api.github.com`.
 - Nur wenn du Mitteilungen einschaltest, bekommt ihn auch dein Server. Dort liegt er mit AES-GCM
-  verschlüsselt, der Schlüssel ist ein Worker-Secret. Der Server liest damit nur.
-- Ist kein Gerät mehr angemeldet, löscht der Server den Token.
+  verschlüsselt, der Schlüssel ist ein Worker-Secret. Damit liest der Server deine Pull Requests. Er mergt
+  nur, was du mit „Sobald grün“ vormerkst, und löscht danach den Branch, wenn das eingeschaltet ist.
+- Der Server löscht den Token, sobald kein Gerät mehr angemeldet ist, GitHub ihn ablehnt oder du die App
+  90 Tage nicht geöffnet hast.
 - Im Repo liegen kein Token und kein geheimer Schlüssel.
 
 ## Mitentwickeln
@@ -122,7 +129,8 @@ Reines JavaScript, HTML und CSS, ohne Framework und ohne Abhängigkeiten.
 | `public/` | die App |
 | `public/github.js` | Zugriff auf GitHub und die Regeln, wann gemergt werden darf |
 | `public/advice.js` | Empfehlungen und der Auftrag für Claude |
-| `worker/` | Server für Mitteilungen, sieht jede Minute nach |
+| `public/privacy.js` | die Datenschutzerklärung. Speichert die App etwas Neues, gehört es dort hinein |
+| `worker/` | Server für Mitteilungen und vorgemerkte Merges, sieht jede Minute nach |
 | `test/` | Tests, starten mit `npm test` |
 
 Hast du etwas in `public/` geändert, führe vor dem Commit `npm run version` aus. Das zählt die
